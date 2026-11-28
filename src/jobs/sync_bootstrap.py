@@ -10,12 +10,14 @@ recorded in sync_runs.
 
 Then stores each newly finished gameweek's points per player (element_event_points),
 one gameweek per transaction, so a failure there doesn't undo the bootstrap data.
-Then it fetches the names of teams on accounts that teams_tracked doesn't have. Last,
-it deletes snapshots of live FPL routes nobody has loaded for a month.
+Then it fetches the names of teams on accounts that teams_tracked doesn't have, and
+deletes snapshots of live FPL routes nobody has loaded for a month. Last, it totals
+FPL calls per day and deletes calls older than 30 days.
 """
 
 import logging
 import sys
+from datetime import datetime, timezone
 from typing import Callable, Optional
 import requests
 from sqlalchemy import Engine, func, select, tuple_, update
@@ -34,7 +36,7 @@ from src.db.models import (
     TrackedTeam,
     UserTeam,
 )
-from src.services import snapshots
+from src.services import fpl_calls, snapshots
 from src.services.user_teams import remember_team
 from src.util import database
 from src.util.fpl_client import (
@@ -282,6 +284,29 @@ def purge_snapshots(engine: Optional[Engine] = None) -> bool:
     return True
 
 
+def rollup_fpl_calls(
+    engine: Optional[Engine] = None, now: Optional[datetime] = None
+) -> bool:
+    """Total yesterday's and today's FPL calls into fpl_calls_daily, then delete
+    calls older than fpl_calls.MAX_AGE, in one transaction. Returns whether it
+    worked."""
+    engine = engine or database.engine
+    now = now or datetime.now(timezone.utc)
+    try:
+        with Session(engine) as session, session.begin():
+            written = fpl_calls.rollup(session, now.astimezone(timezone.utc).date())
+            deleted = fpl_calls.purge(session, now)
+    except SQLAlchemyError as exc:
+        logger.error("FPL call rollup failed: %s", describe(exc))
+        return False
+    logger.info(
+        "Rolled up FPL calls (%s daily rows written), deleted %s old call(s)",
+        written,
+        deleted,
+    )
+    return True
+
+
 def main() -> int:
     logging.basicConfig(
         level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s"
@@ -296,6 +321,8 @@ def main() -> int:
         with calls_from("sync_team_names"):
             succeeded = sync_team_names() and succeeded
         succeeded = purge_snapshots() and succeeded
+        # Monitoring only: a failure is logged but doesn't fail the run.
+        rollup_fpl_calls()
     except SQLAlchemyError as exc:
         logger.error("Could not record the sync run: %s", describe(exc))
         return 1

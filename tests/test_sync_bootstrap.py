@@ -1,7 +1,7 @@
 # pytest fixtures are injected as same-named arguments.
 # pylint: disable=redefined-outer-name
 import logging
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from uuid import uuid4
 
@@ -16,6 +16,8 @@ from src.db.models import (
     ElementEventPoints,
     Event,
     Fixture,
+    FplCall,
+    FplCallDaily,
     FplSnapshot,
     Profile,
     SyncRun,
@@ -569,18 +571,175 @@ def test_a_failed_purge_is_logged(engine, monkeypatch, caplog):
     assert "Snapshot purge failed: connection refused" in caplog.text
 
 
+# --- rolling up FPL calls ---------------------------------------------------
+
+NOW = datetime(2026, 11, 26, 12, tzinfo=timezone.utc)
+TODAY = NOW.date()
+YESTERDAY = TODAY - timedelta(days=1)
+
+
+def add_call(engine, called_at, duration_ms=100, response_bytes=1000, **keys):
+    row = {
+        "source": "sync",
+        "endpoint": "bootstrap-static",
+        "caller": "sync_bootstrap",
+        "client": None,
+        "outcome": "ok",
+        **keys,
+    }
+    with Session(engine) as session, session.begin():
+        session.add(
+            FplCall(
+                called_at=called_at,
+                duration_ms=duration_ms,
+                response_bytes=response_bytes,
+                **row,
+            )
+        )
+
+
+def daily(engine):
+    """Each daily row's keys and totals."""
+    with Session(engine) as session:
+        return {
+            (row.day, row.caller, row.client, row.outcome): (
+                row.calls,
+                row.p50_ms,
+                row.p95_ms,
+                row.max_ms,
+                row.total_bytes,
+            )
+            for row in session.scalars(select(FplCallDaily))
+        }
+
+
+def call_times(engine):
+    with Session(engine) as session:
+        return sorted(session.scalars(select(FplCall.called_at)))
+
+
+def test_calls_are_totalled_per_day_and_keys(engine):
+    for duration_ms in (10, 20, 30, 40, 100):
+        add_call(engine, NOW - timedelta(hours=1), duration_ms=duration_ms)
+    add_call(engine, NOW, response_bytes=None, outcome="unavailable")
+    add_call(engine, NOW, caller="GET /api/managers/{manager_id}", client="ios")
+    assert job.rollup_fpl_calls(engine, NOW) is True
+    assert daily(engine) == {
+        (TODAY, "sync_bootstrap", "", "ok"): (5, 30, 88, 100, 5000),
+        (TODAY, "sync_bootstrap", "", "unavailable"): (1, 100, 100, 100, 0),
+        (TODAY, "GET /api/managers/{manager_id}", "ios", "ok"): (
+            1,
+            100,
+            100,
+            100,
+            1000,
+        ),
+    }
+
+
+def test_days_are_split_at_midnight_utc(engine):
+    midnight = datetime(2026, 11, 26, tzinfo=timezone.utc)
+    add_call(engine, midnight - timedelta(seconds=1))
+    add_call(engine, midnight)
+    # 23:30 in New York on the 25th is the 26th in UTC.
+    add_call(engine, datetime.fromisoformat("2026-11-25T23:30:00-05:00"))
+    job.rollup_fpl_calls(engine, NOW)
+    assert {key[0]: totals[0] for key, totals in daily(engine).items()} == {
+        YESTERDAY: 1,
+        TODAY: 2,
+    }
+
+
+def test_only_yesterday_and_today_are_rolled_up(engine):
+    add_call(engine, datetime(2026, 11, 24, 23, 59, tzinfo=timezone.utc))
+    add_call(engine, datetime(2026, 11, 25, tzinfo=timezone.utc))
+    job.rollup_fpl_calls(engine, NOW)
+    assert set(key[0] for key in daily(engine)) == {YESTERDAY}
+
+
+def test_rerunning_changes_nothing(engine, caplog):
+    add_call(engine, NOW)
+    job.rollup_fpl_calls(engine, NOW)
+    before = daily(engine)
+    with caplog.at_level(logging.INFO):
+        assert job.rollup_fpl_calls(engine, NOW) is True
+    assert daily(engine) == before
+    assert "(0 daily rows written)" in caplog.text
+
+
+def test_late_calls_update_yesterday_and_today(engine):
+    add_call(engine, NOW - timedelta(days=1))
+    add_call(engine, NOW)
+    job.rollup_fpl_calls(engine, NOW)
+    # The gameweek pass can record calls after the sync has rolled up.
+    add_call(engine, NOW - timedelta(days=1), duration_ms=300)
+    add_call(engine, NOW, duration_ms=300)
+    job.rollup_fpl_calls(engine, NOW + timedelta(hours=1))
+    assert {key[0]: totals[0] for key, totals in daily(engine).items()} == {
+        YESTERDAY: 2,
+        TODAY: 2,
+    }
+
+
+def test_calls_older_than_30_days_are_deleted_but_daily_totals_kept(engine, caplog):
+    old = NOW - timedelta(days=30, seconds=1)
+    kept = NOW - timedelta(days=29, hours=23)
+    add_call(engine, old)
+    add_call(engine, kept)
+    with Session(engine) as session, session.begin():
+        session.add(
+            FplCallDaily(
+                day=old.date(),
+                source="sync",
+                endpoint="bootstrap-static",
+                caller="sync_bootstrap",
+                client="",
+                outcome="ok",
+                calls=1,
+                p50_ms=100,
+                p95_ms=100,
+                max_ms=100,
+                total_bytes=1000,
+            )
+        )
+    with caplog.at_level(logging.INFO):
+        job.rollup_fpl_calls(engine, NOW)
+    assert call_times(engine) == [kept]
+    assert list(daily(engine)) == [(old.date(), "sync_bootstrap", "", "ok")]
+    assert "deleted 1 old call(s)" in caplog.text
+
+
+def test_a_failed_rollup_is_logged_and_writes_nothing(engine, monkeypatch, caplog):
+    def unreachable(_session, _now):
+        raise OperationalError("DELETE", {}, Exception("connection refused"))
+
+    add_call(engine, NOW)
+    monkeypatch.setattr(job.fpl_calls, "purge", unreachable)
+    with caplog.at_level(logging.ERROR):
+        assert job.rollup_fpl_calls(engine, NOW) is False
+    assert not daily(engine)
+    assert "FPL call rollup failed: connection refused" in caplog.text
+
+
+def test_rollup_defaults_to_now(engine):
+    add_call(engine, datetime.now(timezone.utc))
+    assert job.rollup_fpl_calls(engine) is True
+    assert len(daily(engine)) == 1
+
+
 # --- main ------------------------------------------------------------------
 
 
 @pytest.fixture
 def steps(monkeypatch):
-    """main()'s four steps, each succeeding unless a test changes it."""
+    """main()'s steps, each succeeding unless a test changes it."""
     ran = []
     for name in (
         "sync_bootstrap",
         "sync_event_points",
         "sync_team_names",
         "purge_snapshots",
+        "rollup_fpl_calls",
     ):
         monkeypatch.setattr(job, name, lambda name=name: ran.append(name) or True)
     return ran
@@ -595,6 +754,7 @@ def steps(monkeypatch):
         ("sync_event_points", 1),
         ("sync_team_names", 1),
         ("purge_snapshots", 1),
+        ("rollup_fpl_calls", 0),
     ],
 )
 def test_main_exit_code(monkeypatch, failing, exit_code):
@@ -606,7 +766,12 @@ def test_main_exit_code(monkeypatch, failing, exit_code):
 def test_main_runs_every_step_even_when_bootstrap_fails(monkeypatch, steps):
     monkeypatch.setattr(job, "sync_bootstrap", lambda: False)
     job.main()
-    assert steps == ["sync_event_points", "sync_team_names", "purge_snapshots"]
+    assert steps == [
+        "sync_event_points",
+        "sync_team_names",
+        "purge_snapshots",
+        "rollup_fpl_calls",
+    ]
 
 
 def test_main_fails_when_the_run_cant_be_recorded(monkeypatch, caplog):
