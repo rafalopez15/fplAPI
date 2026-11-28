@@ -6,7 +6,7 @@ response models. Ids are FPL's own, never generated here. FPL tables are only
 upserted, never deleted from, so players FPL drops stay for their history rows.
 """
 
-from datetime import datetime
+from datetime import date, datetime
 from decimal import Decimal
 from typing import Any, Optional
 from uuid import UUID
@@ -477,3 +477,25 @@ class FplCall(Base):
     status_code: Mapped[Optional[int]] = mapped_column(SmallInteger)
     duration_ms: Mapped[int]
     response_bytes: Mapped[Optional[int]]
+
+
+class FplCallDaily(Base):
+    """fpl_calls totalled per UTC day, kept forever; fpl_calls keeps 30 days.
+
+    client is "" where fpl_calls has none, since a primary key column can't be null.
+    Written by the hourly sync.
+    """
+
+    __tablename__ = "fpl_calls_daily"
+
+    day: Mapped[date] = mapped_column(primary_key=True)
+    source: Mapped[str] = mapped_column(primary_key=True)
+    endpoint: Mapped[str] = mapped_column(primary_key=True)
+    caller: Mapped[str] = mapped_column(primary_key=True)
+    client: Mapped[str] = mapped_column(primary_key=True)
+    outcome: Mapped[str] = mapped_column(primary_key=True)
+    calls: Mapped[int]
+    p50_ms: Mapped[int]
+    p95_ms: Mapped[int]
+    max_ms: Mapped[int]
+    total_bytes: Mapped[int] = mapped_column(BigInteger)

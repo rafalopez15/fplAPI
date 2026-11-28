@@ -35,6 +35,7 @@ PRIVILEGES = {
     "notes": {"SELECT", "INSERT", "UPDATE"},
     "fpl_snapshots": {"SELECT", "INSERT", "UPDATE"},
     "fpl_calls": {"INSERT"},
+    "fpl_calls_daily": set(),
     "leagues_tracked": {"SELECT", "INSERT", "UPDATE"},
     "league_teams": {"SELECT"},
     "team_gameweeks": {"SELECT"},
