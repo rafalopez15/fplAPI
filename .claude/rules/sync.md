@@ -15,6 +15,7 @@ paths:
   1. `sync_event_points()` stores points for each `data_checked` gameweek not stored yet, one transaction per gameweek, stopping at the first failure.
   2. `sync_team_names()` fetches names for up to 100 account teams `teams_tracked` doesn't have. A team FPL doesn't have is stored with a null name, so it isn't asked for again.
   3. `purge_snapshots()` deletes snapshots older than 30 days.
+  4. `rollup_fpl_calls()` totals yesterday's and today's `fpl_calls` (UTC) into `fpl_calls_daily`, then deletes calls older than 30 days, in one transaction. Yesterday is redone each run for calls the gameweek pass records after the sync. A failure is logged and doesn't change the exit code.
 - Nothing is fetched at startup or per request.
 
 ## Gameweek pass
