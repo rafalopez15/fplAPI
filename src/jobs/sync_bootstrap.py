@@ -287,23 +287,29 @@ def purge_snapshots(engine: Optional[Engine] = None) -> bool:
 def rollup_fpl_calls(
     engine: Optional[Engine] = None, now: Optional[datetime] = None
 ) -> bool:
-    """Total yesterday's and today's FPL calls into fpl_calls_daily, then delete
-    calls older than fpl_calls.MAX_AGE, in one transaction. Returns whether it
-    worked."""
+    """Total FPL calls per day into fpl_calls_daily, then delete calls older than
+    fpl_calls.MAX_AGE. Returns whether both worked.
+
+    Separate transactions, so a failed delete keeps the totals. The delete runs
+    only after a successful rollup, so it never removes calls that aren't counted.
+    """
     engine = engine or database.engine
     now = now or datetime.now(timezone.utc)
     try:
         with Session(engine) as session, session.begin():
-            written = fpl_calls.rollup(session, now.astimezone(timezone.utc).date())
-            deleted = fpl_calls.purge(session, now)
+            written = fpl_calls.rollup(session)
     except SQLAlchemyError as exc:
         logger.error("FPL call rollup failed: %s", describe(exc))
         return False
-    logger.info(
-        "Rolled up FPL calls (%s daily rows written), deleted %s old call(s)",
-        written,
-        deleted,
-    )
+    logger.info("Rolled up FPL calls: %s daily row(s) written", written)
+    try:
+        with Session(engine) as session, session.begin():
+            deleted = fpl_calls.purge(session, now)
+    except SQLAlchemyError as exc:
+        logger.error("FPL call purge failed: %s", describe(exc))
+        return False
+    if deleted:
+        logger.info("Deleted %s FPL call(s) older than 30 days", deleted)
     return True
 
 

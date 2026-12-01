@@ -1,7 +1,7 @@
 # pytest fixtures are injected as same-named arguments.
 # pylint: disable=redefined-outer-name
 import logging
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 from uuid import uuid4
 
@@ -644,17 +644,44 @@ def test_days_are_split_at_midnight_utc(engine):
     # 23:30 in New York on the 25th is the 26th in UTC.
     add_call(engine, datetime.fromisoformat("2026-11-25T23:30:00-05:00"))
     job.rollup_fpl_calls(engine, NOW)
-    assert {key[0]: totals[0] for key, totals in daily(engine).items()} == {
-        YESTERDAY: 1,
-        TODAY: 2,
-    }
+    assert days(engine) == {YESTERDAY: 1, TODAY: 2}
 
 
-def test_only_yesterday_and_today_are_rolled_up(engine):
-    add_call(engine, datetime(2026, 11, 24, 23, 59, tzinfo=timezone.utc))
-    add_call(engine, datetime(2026, 11, 25, tzinfo=timezone.utc))
+def days(engine):
+    """Each rolled-up day and its number of calls."""
+    totals = {}
+    for key, row in daily(engine).items():
+        totals[key[0]] = totals.get(key[0], 0) + row[0]
+    return totals
+
+
+def test_the_first_run_rolls_up_every_day(engine):
+    for day in (15, 20, 26):
+        add_call(engine, datetime(2026, 11, day, 9, tzinfo=timezone.utc))
     job.rollup_fpl_calls(engine, NOW)
-    assert set(key[0] for key in daily(engine)) == {YESTERDAY}
+    assert set(days(engine)) == {date(2026, 11, day) for day in (15, 20, 26)}
+
+
+def test_later_runs_start_the_day_before_the_last_rolled_up_day(engine):
+    add_call(engine, NOW)
+    job.rollup_fpl_calls(engine, NOW)
+    # Too old to be redone: only yesterday and today are.
+    add_call(engine, NOW - timedelta(days=2))
+    add_call(engine, NOW - timedelta(days=1))
+    job.rollup_fpl_calls(engine, NOW)
+    assert days(engine) == {YESTERDAY: 1, TODAY: 1}
+
+
+def test_days_missed_while_the_sync_was_down_are_rolled_up(engine):
+    add_call(engine, NOW)
+    job.rollup_fpl_calls(engine, NOW)
+    later = NOW + timedelta(days=3)
+    for days_later in (1, 2, 3):
+        add_call(engine, NOW + timedelta(days=days_later))
+    job.rollup_fpl_calls(engine, later)
+    assert days(engine) == {
+        TODAY + timedelta(days=days_later): 1 for days_later in range(4)
+    }
 
 
 def test_rerunning_changes_nothing(engine, caplog):
@@ -664,7 +691,7 @@ def test_rerunning_changes_nothing(engine, caplog):
     with caplog.at_level(logging.INFO):
         assert job.rollup_fpl_calls(engine, NOW) is True
     assert daily(engine) == before
-    assert "(0 daily rows written)" in caplog.text
+    assert "0 daily row(s) written" in caplog.text
 
 
 def test_late_calls_update_yesterday_and_today(engine):
@@ -675,10 +702,7 @@ def test_late_calls_update_yesterday_and_today(engine):
     add_call(engine, NOW - timedelta(days=1), duration_ms=300)
     add_call(engine, NOW, duration_ms=300)
     job.rollup_fpl_calls(engine, NOW + timedelta(hours=1))
-    assert {key[0]: totals[0] for key, totals in daily(engine).items()} == {
-        YESTERDAY: 2,
-        TODAY: 2,
-    }
+    assert days(engine) == {YESTERDAY: 2, TODAY: 2}
 
 
 def test_calls_older_than_30_days_are_deleted_but_daily_totals_kept(engine, caplog):
@@ -686,39 +710,36 @@ def test_calls_older_than_30_days_are_deleted_but_daily_totals_kept(engine, capl
     kept = NOW - timedelta(days=29, hours=23)
     add_call(engine, old)
     add_call(engine, kept)
-    with Session(engine) as session, session.begin():
-        session.add(
-            FplCallDaily(
-                day=old.date(),
-                source="sync",
-                endpoint="bootstrap-static",
-                caller="sync_bootstrap",
-                client="",
-                outcome="ok",
-                calls=1,
-                p50_ms=100,
-                p95_ms=100,
-                max_ms=100,
-                total_bytes=1000,
-            )
-        )
     with caplog.at_level(logging.INFO):
-        job.rollup_fpl_calls(engine, NOW)
+        assert job.rollup_fpl_calls(engine, NOW) is True
     assert call_times(engine) == [kept]
-    assert list(daily(engine)) == [(old.date(), "sync_bootstrap", "", "ok")]
-    assert "deleted 1 old call(s)" in caplog.text
+    # The same UTC day, partly deleted, still counts both calls.
+    assert days(engine) == {old.date(): 2}
+    assert "Deleted 1 FPL call(s) older than 30 days" in caplog.text
 
 
-def test_a_failed_rollup_is_logged_and_writes_nothing(engine, monkeypatch, caplog):
-    def unreachable(_session, _now):
-        raise OperationalError("DELETE", {}, Exception("connection refused"))
+def unreachable(*_args):
+    raise OperationalError("SQL", {}, Exception("connection refused"))
 
+
+def test_a_failed_rollup_deletes_nothing(engine, monkeypatch, caplog):
+    old = NOW - timedelta(days=31)
+    add_call(engine, old)
+    monkeypatch.setattr(job.fpl_calls, "rollup", unreachable)
+    with caplog.at_level(logging.ERROR):
+        assert job.rollup_fpl_calls(engine, NOW) is False
+    assert not daily(engine)
+    assert call_times(engine) == [old]
+    assert "FPL call rollup failed: connection refused" in caplog.text
+
+
+def test_a_failed_purge_keeps_the_totals(engine, monkeypatch, caplog):
     add_call(engine, NOW)
     monkeypatch.setattr(job.fpl_calls, "purge", unreachable)
     with caplog.at_level(logging.ERROR):
         assert job.rollup_fpl_calls(engine, NOW) is False
-    assert not daily(engine)
-    assert "FPL call rollup failed: connection refused" in caplog.text
+    assert days(engine) == {TODAY: 1}
+    assert "FPL call purge failed: connection refused" in caplog.text
 
 
 def test_rollup_defaults_to_now(engine):
