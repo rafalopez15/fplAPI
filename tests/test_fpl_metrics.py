@@ -151,6 +151,7 @@ def test_the_sync_names_each_step(monkeypatch):
     for name in ("sync_bootstrap", "sync_event_points", "sync_team_names"):
         monkeypatch.setattr(job, name, step(name))
     monkeypatch.setattr(job, "purge_snapshots", lambda: True)
+    monkeypatch.setattr(job, "rollup_fpl_calls", lambda: True)
 
     assert job.main() == 0
     assert seen == {

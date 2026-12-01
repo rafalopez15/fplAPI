@@ -140,6 +140,8 @@ from fpl_calls where called_at > now() - interval '1 day'
 group by 1, 2, 3 order by 4 desc;
 ```
 
+Raw rows are kept for 30 days (FPL-91). At the end of every hourly sync, `fpl_calls_daily` gets each UTC day's totals per `source`, `endpoint`, `caller`, `client` and `outcome`: `calls`, `p50_ms`, `p95_ms`, `max_ms` and `total_bytes`. Each run starts from the day before the last day it rolled up, so it catches up after a sync outage and recounts calls the gameweek pass records after the sync; the first run rolls up everything. Once that has worked, `fpl_calls` rows older than 30 days are deleted, in a separate transaction. Daily rows are kept forever. `client` is `''` there where `fpl_calls` has null. A failed rollup or delete is logged and doesn't fail the sync.
+
 ### Staging database (for previews)
 Vercel preview deployments use a second Supabase project, `fpl-api-staging`, so unmerged code never reads or writes production data. It's set up like production (free plan, us-east-2, Data API off, RLS from the migrations) and holds only test data, so it's safe to reset.
 
