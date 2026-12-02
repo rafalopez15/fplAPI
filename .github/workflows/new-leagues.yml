@@ -1,0 +1,72 @@
+name: New-league pass
+
+# Started by a league's first activity request (src/util/github.py), so its latest
+# gameweek shows within a minute instead of after the hourly pass.
+on:
+  workflow_dispatch:
+    inputs:
+      database:
+        description: "Which database's new leagues to pass"
+        required: true
+        type: choice
+        options: [production, staging]
+
+permissions:
+  contents: read
+
+jobs:
+  # Each run takes every league not read yet, so a queued run GitHub replaces with a
+  # newer one loses nothing. Own groups, not the database ones, like the gameweek
+  # pass: it takes turns with that pass through a database lock instead.
+  production:
+    if: inputs.database == 'production' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    concurrency:
+      group: new-leagues
+      cancel-in-progress: false
+    environment:
+      name: production
+      deployment: false
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+    - name: Set up Python 3.13
+      uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+      with:
+        python-version: "3.13"
+        cache: pip
+    - name: Install dependencies
+      run: |
+        python -m pip install --upgrade pip
+        pip install -r requirements.txt
+    - name: New-league pass
+      # Secret on this step only, not pip install.
+      env:
+        DATABASE_URL: ${{ secrets.DATABASE_URL }}
+        FPL_CALL_SOURCE: sync-production
+      run: python -m src.jobs.gameweek_pass --new-leagues
+
+  staging:
+    if: inputs.database == 'staging'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    concurrency:
+      group: staging-new-leagues
+      cancel-in-progress: false
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+    - name: Set up Python 3.13
+      uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+      with:
+        python-version: "3.13"
+        cache: pip
+    - name: Install dependencies
+      run: |
+        python -m pip install --upgrade pip
+        pip install -r requirements.txt
+    - name: New-league pass
+      # Secret on this step only, not pip install.
+      env:
+        DATABASE_URL: ${{ secrets.STAGING_DATABASE_URL }}
+        FPL_CALL_SOURCE: sync-staging
+      run: python -m src.jobs.gameweek_pass --new-leagues

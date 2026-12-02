@@ -281,6 +281,17 @@ def test_pending_before_the_pass_reaches_the_league(
 
 
 @pytest.mark.usefixtures("fetch")
+def test_a_gameweek_stored_before_the_backfill_is_not_pending(api, seeded_session):
+    track(seeded_session, teams=[(TEAM_A, "Amos's Team", None)])
+    gameweek(seeded_session, TEAM_A, captain_changed=None)
+
+    body = api.get(PATH).json()
+
+    assert body["pending"] is False
+    assert [team["entry"] for team in body["teams"]] == [TEAM_A]
+
+
+@pytest.mark.usefixtures("fetch")
 def test_an_empty_league_after_the_pass_is_not_pending(api, seeded_session):
     track(seeded_session)
     assert api.get(PATH).json()["pending"] is False

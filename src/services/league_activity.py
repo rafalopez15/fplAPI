@@ -176,9 +176,11 @@ def get_activity(
         .where(LeagueTeam.league_id == league_id)
         .order_by(LeagueTeam.manager_id)
     ).all()
+    # A team's row can be stored ahead of its last_event by the new-league pass.
     pending = teams_updated_at is None or any(
-        team is None or team.last_event is None or team.last_event < event
-        for _, team, _ in rows
+        gameweek is None
+        and (team is None or team.last_event is None or team.last_event < event)
+        for _, team, gameweek in rows
     )
     return LeagueActivityResponse(
         league_id=league_id,
