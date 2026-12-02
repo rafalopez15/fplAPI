@@ -1,6 +1,7 @@
 """What each team in a classic league did in a gameweek, as the gameweek pass stored
 it. The first request for a league starts tracking it, after one call to FPL to
-check it exists and is small enough."""
+check it exists and is small enough. Until the pass stores a team's final points for
+the latest gameweek, its live points come from the league's standings."""
 
 from datetime import timedelta
 from typing import Optional
@@ -200,3 +201,21 @@ def get_activity(
             if gameweek is not None
         ],
     )
+
+
+def needs_live_points(session: Session, activity: LeagueActivityResponse) -> bool:
+    """Whether a listed team is missing final points for the latest gameweek, the
+    only one the standings' event_total covers."""
+    return any(team.points is None for team in activity.teams) and (
+        activity.event == latest_event(session)
+    )
+
+
+def add_live_points(
+    activity: LeagueActivityResponse, standings: LeagueStandingsResponse
+) -> None:
+    """Give each team without final points its event_total from the standings."""
+    live = {row.entry: row.event_total for row in standings.standings}
+    for team in activity.teams:
+        if team.points is None and live.get(team.entry) is not None:
+            team.points, team.points_live = live[team.entry], True
