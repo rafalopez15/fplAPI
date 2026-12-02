@@ -46,7 +46,7 @@ cp .env.example .env           # then fill in DATABASE_URL
 | `DATABASE_MAX_OVERFLOW` | No | Extra connections allowed under load (default 2) |
 | `SUPABASE_URL` | No | The Supabase project whose sign-in tokens `/api/me` accepts, e.g. `https://<ref>.supabase.co`. Without it, account routes return 503 (see Sign-in) |
 | `SUPABASE_SECRET_KEY` | No | The same project's secret key, for deleting accounts (`DELETE /api/me`). Without it, deleting returns 503. Never commit or log it |
-| `GITHUB_DISPATCH_TOKEN` | No | GitHub token that lets a new league's first activity request start the [new-league pass](#gameweek-pass-league-activity). Without it, new leagues wait for the hourly pass. Never commit or log it |
+| `GITHUB_DISPATCH_TOKEN` | No | GitHub token that lets a new league's first activity request start the [new-league pass](#gameweek-pass-league-activity). Only used on Vercel. Without it, new leagues wait for the hourly pass. Never commit or log it |
 | `TEST_DATABASE_URL` | For tests | Local Postgres used by the test suite (see Tests and linting) |
 
 The app won't start if a required variable is missing.
@@ -113,7 +113,7 @@ python -m src.jobs.sync_bootstrap
 If the sync stops, the **Stale sync alert** workflow notices, though GitHub runs its hourly schedule only a few times a day, so it can take hours: it reads production's `/healthcheck`, and while the last sync is more than 3 hours old it keeps a "Production sync is stale" issue open, which GitHub emails. It closes the issue once the sync recovers.
 
 ### Gameweek pass (league activity)
-`GET /api/leagues/{id}/activity` shows what each team in a classic league did in a gameweek: real transfers (Wildcard and Free Hit churn removed), the hit, chip, captain and points. Points are final once the gameweek is `data_checked` and the pass has stored them; until then, the latest gameweek's are live from the league's standings (`points_live: true`), its only FPL call per request besides checking a new league. The first request for a league checks it with FPL, starts tracking it and starts the **new-league pass**; it answers `"pending": true` until that pass has stored the latest gameweek for every team.
+`GET /api/leagues/{id}/activity` shows what each team in a classic league did in a gameweek: real transfers (Wildcard and Free Hit churn removed), the hit, chip, captain and points. Points are final once the gameweek is `data_checked` and the pass has stored them; until then, the latest gameweek's come from the league's standings (`points_live: true` until the gameweek is `data_checked`), its only FPL call per request besides checking a new league. The first request for a league checks it with FPL, starts tracking it and starts the **new-league pass**; it answers `"pending": true` until that pass has stored the latest gameweek for every team.
 
 The pass is its own job in the hourly workflow (`gameweek-pass-production` and `gameweek-pass-staging`), after the sync. It stops tracking leagues nobody has asked about for 14 days, refreshes each tracked league's teams, and stores a `team_gameweeks` row for every team and gameweek it's missing, backfilling a new team's season. It paces itself at about 5 FPL calls a second and stops after 40 minutes; the next run carries on. Each run is recorded in `sync_runs` with kind `team_gameweeks`, and its FPL calls in `fpl_calls` with caller `gameweek_pass`.
 
