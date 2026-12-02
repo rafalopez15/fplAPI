@@ -6,7 +6,7 @@ import logging
 from datetime import datetime, timedelta, timezone
 
 import pytest
-from sqlalchemy import select, text, update
+from sqlalchemy import func, select, text, update
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session
 from src.db.models import (
@@ -544,7 +544,7 @@ def test_fpl_down_stops_the_pass_until_the_next_run(engine, fpl, caplog):
     assert last_events(engine)[TEAM_A] == 1
     assert fpl.calls[-1] == ("picks", TEAM_A, 2)
     assert runs(engine) == [("team_gameweeks", "failed", "503 Service Unavailable")]
-    assert "Gameweek pass stopped: 503" in caplog.text
+    assert "Pass team_gameweeks stopped: 503" in caplog.text
 
     del fpl.errors[("picks", TEAM_A, 2)]
     assert job.run_pass(engine) is True
@@ -629,21 +629,175 @@ def test_a_team_that_left_the_league_is_no_longer_passed(engine, fpl):
     assert last_events(engine)[TEAM_A] is None
 
 
+# --- the new-league pass -----------------------------------------------------------
+
+
+def test_a_new_league_gets_its_latest_gameweek_first(engine, fpl):
+    fpl.transfers[TEAM_A] = [transfer(11, 10, 3)]
+    track(engine)
+
+    assert job.run_new_leagues(engine) is True
+
+    assert fpl.calls == [
+        ("standings", LEAGUE),
+        ("picks", TEAM_B, 3),
+        ("transfers", TEAM_B),
+        ("picks", TEAM_A, 3),
+        ("transfers", TEAM_A),
+    ]
+    rows = stored(engine)
+    assert sorted(rows) == [(TEAM_B, 3), (TEAM_A, 3)]
+    assert rows[(TEAM_A, 3)].transfers == [{"element_in": 11, "element_out": 10}]
+    assert rows[(TEAM_A, 3)].captain_changed is None
+    # Left for the hourly pass to bring up to the latest gameweek.
+    assert last_events(engine) == {TEAM_A: None, TEAM_B: None}
+    assert runs(engine) == [("new_leagues", "succeeded", None)]
+
+
+def test_the_hourly_pass_backfills_the_rest_without_fetching_it_again(engine, fpl):
+    fpl.picks[(TEAM_A, 3)] = picks(3, captain=110)
+    track(engine)
+    job.run_new_leagues(engine)
+    fpl.calls.clear()
+
+    assert job.run_pass(engine) is True
+
+    assert [c for c in fpl.calls if c[0] == "picks"] == [
+        ("picks", team, event) for team in (TEAM_B, TEAM_A) for event in (1, 2)
+    ]
+    rows = stored(engine)
+    assert len(rows) == 6
+    assert (rows[(TEAM_A, 3)].captain, rows[(TEAM_A, 3)].captain_changed) == (
+        110,
+        True,
+    )
+    assert rows[(TEAM_B, 3)].captain_changed is False
+    assert last_events(engine) == {TEAM_A: 3, TEAM_B: 3}
+
+
+def test_a_team_that_started_in_the_latest_gameweek_keeps_a_null_change(engine, fpl):
+    fpl.started[TEAM_A] = 3
+    track(engine)
+    job.run_new_leagues(engine)
+
+    job.run_pass(engine)
+
+    assert [c for c in fpl.calls if c[:2] == ("picks", TEAM_A)] == [
+        ("picks", TEAM_A, 3)
+    ]
+    assert stored(engine)[(TEAM_A, 3)].captain_changed is None
+    assert last_events(engine)[TEAM_A] == 3
+
+
+def test_leagues_already_read_are_left_to_the_hourly_pass(engine, fpl):
+    track(engine)
+    job.run_pass(engine)
+    fpl.calls.clear()
+    assert job.run_new_leagues(engine) is True
+    assert not fpl.calls
+
+
+def test_a_team_the_hourly_pass_has_reached_isnt_fetched(engine, fpl):
+    with Session(engine) as session, session.begin():
+        session.add(TrackedTeam(manager_id=TEAM_A, name="Amos's Team", last_event=2))
+    track(engine)
+    job.run_new_leagues(engine)
+    assert ("transfers", TEAM_A) not in fpl.calls
+    assert sorted(stored(engine)) == [(TEAM_B, 3)]
+
+
+@pytest.mark.parametrize("started, last_event", [(4, 3), (1, None)])
+def test_a_picks_404_is_done_only_for_a_team_created_after_the_deadline(
+    engine, fpl, started, last_event
+):
+    fpl.started[TEAM_A] = started
+    fpl.errors[("picks", TEAM_A, 3)] = FplNotFoundError("picks")
+    track(engine)
+
+    assert job.run_new_leagues(engine) is True
+
+    assert fpl.calls[-1] == ("entry", TEAM_A)
+    assert (TEAM_A, 3) not in stored(engine)
+    # Otherwise the picks aren't published yet, or the hourly pass finds out more.
+    assert last_events(engine)[TEAM_A] == last_event
+
+
+def test_a_team_fpl_no_longer_has_is_left_to_the_hourly_pass(engine, fpl):
+    fpl.errors[("transfers", TEAM_A)] = FplNotFoundError("transfers")
+    track(engine)
+    assert job.run_new_leagues(engine) is True
+    assert sorted(stored(engine)) == [(TEAM_B, 3)]
+    assert last_events(engine)[TEAM_A] is None
+
+
+def test_fpl_down_stops_the_new_league_pass(engine, fpl):
+    fpl.errors[("picks", TEAM_A, 3)] = FplUnavailableError("503 Service Unavailable")
+    track(engine)
+    assert job.run_new_leagues(engine) is False
+    assert sorted(stored(engine)) == [(TEAM_B, 3)]
+    assert runs(engine) == [("new_leagues", "failed", "503 Service Unavailable")]
+
+
+@pytest.mark.usefixtures("fpl")
+def test_the_new_league_pass_stops_at_its_time_limit(engine):
+    track(engine)
+    # The standings and team 1's two calls, one second each.
+    assert job.run_new_leagues(engine, minutes=3 / 60) is True
+    assert sorted(stored(engine)) == [(TEAM_B, 3)]
+    assert runs(engine) == [("new_leagues", "succeeded", None)]
+
+
+def test_no_new_league_pass_before_the_first_deadline(engine, fpl):
+    with Session(engine) as session, session.begin():
+        session.execute(
+            update(Event).values(
+                deadline_time=datetime.now(timezone.utc) + timedelta(days=1)
+            )
+        )
+    track(engine)
+    assert job.run_new_leagues(engine) is True
+    assert not fpl.calls
+
+
+def test_one_pass_at_a_time_calls_fpl(engine):
+    def turn_free():
+        with engine.begin() as connection:
+            return connection.scalar(
+                select(
+                    func.pg_try_advisory_xact_lock(
+                        func.hashtextextended("gameweek_pass", 0)
+                    )
+                )
+            )
+
+    with job.turn(engine):
+        assert turn_free() is False
+    assert turn_free() is True
+
+
 # --- main ------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("succeeded, code", [(True, 0), (False, 1)])
-def test_main(monkeypatch, succeeded, code):
+@pytest.mark.parametrize("succeeded", [True, False])
+@pytest.mark.parametrize(
+    "args, run, caller",
+    [
+        ([], "run_pass", "gameweek_pass"),
+        (["--new-leagues"], "run_new_leagues", "new_leagues"),
+    ],
+)
+def test_main(monkeypatch, succeeded, args, run, caller):
     callers = []
 
-    def run():
+    def fake():
         # pylint: disable-next=protected-access
         callers.append(fpl_metrics._caller()[0])
         return succeeded
 
-    monkeypatch.setattr(job, "run_pass", run)
-    assert job.main() == code
-    assert callers == ["gameweek_pass"]
+    monkeypatch.setattr(job, run, fake)
+    monkeypatch.setattr(job.sys, "argv", ["gameweek_pass", *args])
+    assert job.main() == (0 if succeeded else 1)
+    assert callers == [caller]
 
 
 def test_main_fails_when_the_run_cant_be_recorded(monkeypatch, caplog):

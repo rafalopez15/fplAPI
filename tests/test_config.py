@@ -180,3 +180,13 @@ def test_fpl_call_source(monkeypatch, value, expected):
 def test_gameweek_pass_minutes(monkeypatch, value, expected):
     monkeypatch.setenv("GAMEWEEK_PASS_MINUTES", value)
     assert load_fresh_config(monkeypatch).GAMEWEEK_PASS_MINUTES == expected
+
+
+def test_github_dispatch_token_is_optional(monkeypatch):
+    monkeypatch.delenv("GITHUB_DISPATCH_TOKEN", raising=False)
+    assert load_fresh_config(monkeypatch).GITHUB_DISPATCH_TOKEN is None
+
+
+def test_github_dispatch_token_from_env(monkeypatch):
+    monkeypatch.setenv("GITHUB_DISPATCH_TOKEN", " github_pat_x\n")
+    assert load_fresh_config(monkeypatch).GITHUB_DISPATCH_TOKEN == "github_pat_x"

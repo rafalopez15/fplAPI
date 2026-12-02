@@ -46,3 +46,6 @@ VERCEL_ENV = (os.getenv("VERCEL_ENV") or "").strip() or None
 # Minutes the gameweek pass may run before it stops; the next hourly run carries on.
 # Lower it on staging to check that.
 GAMEWEEK_PASS_MINUTES = float(os.getenv("GAMEWEEK_PASS_MINUTES") or "40")
+# GitHub token that lets a league's first activity request start the new-league
+# pass. None when unset: new leagues wait for the hourly pass. Never log it.
+GITHUB_DISPATCH_TOKEN = (os.getenv("GITHUB_DISPATCH_TOKEN") or "").strip() or None

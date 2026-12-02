@@ -70,8 +70,8 @@ def get_league_activity(
 
     Read from the hourly gameweek pass. Until it stores a team's final points for the
     latest gameweek, points are live from FPL's standings, before any hit, with
-    points_live true. A league's first request starts tracking it and answers
-    pending until the next pass.
+    points_live true. A league's first request starts tracking it and the new-league
+    pass, and answers pending until that has stored the latest gameweek.
 
     404: unknown league (head-to-head too) or gameweek, or deadline not passed. 422:
     over 50 teams. 429: tracking limit reached. 503: FPL down when checking a new
@@ -104,8 +104,8 @@ def get_league_activity(
             },
         ) from exc
     activity = league_activity.get_activity(session, league_id, gameweek)
-    since = league_activity.live_points_since(session, activity)
-    if since is not None:
+    standings_event = league_activity.standings_gameweek(session, activity)
+    if standings_event is not None:
         # Don't hold a pooler connection while FPL answers.
         session.commit()
         try:
@@ -114,7 +114,7 @@ def get_league_activity(
                 LEAGUE,
                 lambda: leagues.get_standings(league_id),
             )
-            league_activity.add_live_points(activity, standings, since)
+            league_activity.add_live_points(activity, standings, standings_event)
         except FplNotFoundError:
             pass
         except FplUnavailableError:

@@ -50,6 +50,13 @@ def fetch(monkeypatch):
     return mock
 
 
+@pytest.fixture
+def dispatch(monkeypatch):
+    mock = Mock()
+    monkeypatch.setattr(league_activity.github, "start_new_league_pass", mock)
+    return mock
+
+
 def track(session, league_id=5508, teams=(), refreshed=True):
     """A tracked league with these (manager_id, name, last_event) teams."""
     session.add(
@@ -142,6 +149,19 @@ def test_fpl_down_for_a_new_league_is_503(api, fetch, seeded_session):
     assert response.status_code == 503
     assert response.json() == {"detail": "FPL is unavailable right now"}
     assert not tracked_ids(seeded_session)
+
+
+@pytest.mark.usefixtures("fetch")
+def test_a_new_league_starts_the_new_league_pass_once(api, dispatch):
+    api.get(PATH)
+    api.get(PATH)
+    dispatch.assert_called_once_with()
+
+
+def test_a_league_not_tracked_doesnt_start_it(api, fetch, dispatch):
+    fetch.side_effect = FplNotFoundError("league")
+    api.get(PATH)
+    dispatch.assert_not_called()
 
 
 # --- limits on tracking ----------------------------------------------------------
@@ -281,6 +301,17 @@ def test_pending_before_the_pass_reaches_the_league(
 
 
 @pytest.mark.usefixtures("fetch")
+def test_a_gameweek_stored_before_the_backfill_is_not_pending(api, seeded_session):
+    track(seeded_session, teams=[(TEAM_A, "Amos's Team", None)])
+    gameweek(seeded_session, TEAM_A, captain_changed=None)
+
+    body = api.get(PATH).json()
+
+    assert body["pending"] is False
+    assert [team["entry"] for team in body["teams"]] == [TEAM_A]
+
+
+@pytest.mark.usefixtures("fetch")
 def test_an_empty_league_after_the_pass_is_not_pending(api, seeded_session):
     track(seeded_session)
     assert api.get(PATH).json()["pending"] is False
@@ -332,6 +363,17 @@ def test_live_points_fill_teams_without_final_ones(api, fetch, seeded_session):
     assert response.headers["cache-control"] == "s-maxage=300"
     fetch.assert_called_once_with(5508, 1)
     assert seeded_session.get(FplSnapshot, "leagues/5508/1") is not None
+
+
+def test_points_of_a_final_gameweek_arent_live(api, fetch, seeded_session):
+    # The new-league pass stores a final gameweek before its points.
+    seeded_session.execute(update(Event).where(Event.id == 9).values(data_checked=True))
+    two_teams(seeded_session, a=71)
+    fetch.return_value = live_standings(a=71, b=23)
+
+    body = api.get(PATH).json()
+
+    assert points_of(body) == [(TEAM_B, 23, False), (TEAM_A, 71, False)]
 
 
 def test_a_team_missing_from_the_standings_stays_null(api, fetch, seeded_session):
