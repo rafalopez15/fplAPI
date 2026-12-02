@@ -365,6 +365,17 @@ def test_live_points_fill_teams_without_final_ones(api, fetch, seeded_session):
     assert seeded_session.get(FplSnapshot, "leagues/5508/1") is not None
 
 
+def test_points_of_a_final_gameweek_arent_live(api, fetch, seeded_session):
+    # The new-league pass stores a final gameweek before its points.
+    seeded_session.execute(update(Event).where(Event.id == 9).values(data_checked=True))
+    two_teams(seeded_session, a=71)
+    fetch.return_value = live_standings(a=71, b=23)
+
+    body = api.get(PATH).json()
+
+    assert points_of(body) == [(TEAM_B, 23, False), (TEAM_A, 71, False)]
+
+
 def test_a_team_missing_from_the_standings_stays_null(api, fetch, seeded_session):
     two_teams(seeded_session)
     fetch.return_value = live_standings(a=60, b=None)
