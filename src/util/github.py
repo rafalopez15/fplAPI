@@ -20,8 +20,9 @@ TIMEOUT = (2, 3)
 def start_new_league_pass() -> None:
     """Ask GitHub to run the new-league pass against this deployment's database:
     production's from production, staging's from previews. Does nothing without a
-    token, and a failure is only logged: the hourly pass covers the league anyway."""
-    if not GITHUB_DISPATCH_TOKEN:
+    token or off Vercel, where the local database is neither, and a failure is only
+    logged: the hourly pass covers the league anyway."""
+    if not (GITHUB_DISPATCH_TOKEN and VERCEL_ENV):
         return
     database = "production" if VERCEL_ENV == "production" else "staging"
     try:

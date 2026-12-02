@@ -171,8 +171,6 @@ def pass_latest(
     done at once, as in pass_team."""
     try:
         pacer.wait()
-        real = real_transfers(fetch_manager_transfers(manager_id), types)
-        pacer.wait()
         try:
             picks = fetch_manager_picks(manager_id, latest)
         except FplNotFoundError:
@@ -181,6 +179,8 @@ def pass_latest(
                 with Session(engine) as session, session.begin():
                     team_gameweeks.save(session, manager_id, [], latest)
             return
+        pacer.wait()
+        real = real_transfers(fetch_manager_transfers(manager_id), types)
     except FplNotFoundError:
         # Gone, or picks not published yet: left to the hourly pass.
         return
@@ -235,7 +235,7 @@ def record_run(
         logger.info("Pass %s stopped at its %s-minute limit", kind, minutes)
     except SYNC_ERRORS as exc:
         status, error = "failed", describe(exc)
-        logger.error("Gameweek pass stopped: %s", error)
+        logger.error("Pass %s stopped: %s", kind, error)
     finish_run(engine, run_id, status, error)
     return status == "succeeded"
 

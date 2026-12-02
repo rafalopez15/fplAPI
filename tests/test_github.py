@@ -16,13 +16,14 @@ TOKEN = "github_pat_test"
 def post(monkeypatch):
     mock = Mock(return_value=Mock(ok=True, status_code=204))
     monkeypatch.setattr(github, "GITHUB_DISPATCH_TOKEN", TOKEN)
+    monkeypatch.setattr(github, "VERCEL_ENV", "production")
     monkeypatch.setattr(github.requests, "post", mock)
     return mock
 
 
 @pytest.mark.parametrize(
     "vercel_env, database",
-    [("production", "production"), ("preview", "staging"), (None, "staging")],
+    [("production", "production"), ("preview", "staging")],
 )
 def test_starts_the_pass_against_this_deployments_database(
     monkeypatch, post, vercel_env, database
@@ -39,8 +40,12 @@ def test_starts_the_pass_against_this_deployments_database(
     assert kwargs["timeout"] == github.TIMEOUT
 
 
-def test_without_a_token_nothing_is_started(monkeypatch, post):
-    monkeypatch.setattr(github, "GITHUB_DISPATCH_TOKEN", None)
+@pytest.mark.parametrize("token, vercel_env", [(None, "production"), (TOKEN, None)])
+def test_without_a_token_or_off_vercel_nothing_is_started(
+    monkeypatch, post, token, vercel_env
+):
+    monkeypatch.setattr(github, "GITHUB_DISPATCH_TOKEN", token)
+    monkeypatch.setattr(github, "VERCEL_ENV", vercel_env)
     github.start_new_league_pass()
     post.assert_not_called()
 

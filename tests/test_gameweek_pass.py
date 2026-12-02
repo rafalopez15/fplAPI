@@ -544,7 +544,7 @@ def test_fpl_down_stops_the_pass_until_the_next_run(engine, fpl, caplog):
     assert last_events(engine)[TEAM_A] == 1
     assert fpl.calls[-1] == ("picks", TEAM_A, 2)
     assert runs(engine) == [("team_gameweeks", "failed", "503 Service Unavailable")]
-    assert "Gameweek pass stopped: 503" in caplog.text
+    assert "Pass team_gameweeks stopped: 503" in caplog.text
 
     del fpl.errors[("picks", TEAM_A, 2)]
     assert job.run_pass(engine) is True
@@ -640,10 +640,10 @@ def test_a_new_league_gets_its_latest_gameweek_first(engine, fpl):
 
     assert fpl.calls == [
         ("standings", LEAGUE),
-        ("transfers", TEAM_B),
         ("picks", TEAM_B, 3),
-        ("transfers", TEAM_A),
+        ("transfers", TEAM_B),
         ("picks", TEAM_A, 3),
+        ("transfers", TEAM_A),
     ]
     rows = stored(engine)
     assert sorted(rows) == [(TEAM_B, 3), (TEAM_A, 3)]
