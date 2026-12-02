@@ -1,6 +1,6 @@
 """What each team in a classic league did in a gameweek, as the gameweek pass stored
 it. The first request for a league starts tracking it, after one call to FPL to
-check it exists and is small enough. Until the pass stores a team's final points for
+check it exists and is small enough, and starts the new-league pass. Until the pass stores a team's final points for
 the latest gameweek, its live points come from the league's standings."""
 
 from datetime import datetime, timedelta
@@ -22,6 +22,7 @@ from src.models.league import (
 )
 from src.services import leagues
 from src.services.user_teams import remember_team
+from src.util import github
 
 # Each tracked league costs FPL calls every gameweek, so public requests can only
 # start so many.
@@ -97,9 +98,11 @@ def track(session: Session, league_id: int) -> None:
 
     A new league is checked with FPL first: FplNotFoundError if it doesn't exist
     (or is head-to-head), FplUnavailableError if FPL is down, LeagueTooBigError past
-    one page of teams, TooManyLeaguesError past the limits.
+    one page of teams, TooManyLeaguesError past the limits. Once it's tracked, the
+    new-league pass is started.
     """
-    if session.get(TrackedLeague, league_id) is None:
+    new = session.get(TrackedLeague, league_id) is None
+    if new:
         check_limits(session)
         # Don't hold a pooler connection while FPL answers.
         session.commit()
@@ -115,6 +118,8 @@ def track(session: Session, league_id: int) -> None:
         )
     )
     session.commit()
+    if new:
+        github.start_new_league_pass()
 
 
 def purge(session: Session) -> int:

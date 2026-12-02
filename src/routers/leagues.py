@@ -70,8 +70,8 @@ def get_league_activity(
 
     Read from the hourly gameweek pass. Until it stores a team's final points for the
     latest gameweek, points are live from FPL's standings, before any hit, with
-    points_live true. A league's first request starts tracking it and answers
-    pending until the next pass.
+    points_live true. A league's first request starts tracking it and the new-league
+    pass, and answers pending until that has stored the latest gameweek.
 
     404: unknown league (head-to-head too) or gameweek, or deadline not passed. 422:
     over 50 teams. 429: tracking limit reached. 503: FPL down when checking a new

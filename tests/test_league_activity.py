@@ -50,6 +50,13 @@ def fetch(monkeypatch):
     return mock
 
 
+@pytest.fixture
+def dispatch(monkeypatch):
+    mock = Mock()
+    monkeypatch.setattr(league_activity.github, "start_new_league_pass", mock)
+    return mock
+
+
 def track(session, league_id=5508, teams=(), refreshed=True):
     """A tracked league with these (manager_id, name, last_event) teams."""
     session.add(
@@ -142,6 +149,19 @@ def test_fpl_down_for_a_new_league_is_503(api, fetch, seeded_session):
     assert response.status_code == 503
     assert response.json() == {"detail": "FPL is unavailable right now"}
     assert not tracked_ids(seeded_session)
+
+
+@pytest.mark.usefixtures("fetch")
+def test_a_new_league_starts_the_new_league_pass_once(api, dispatch):
+    api.get(PATH)
+    api.get(PATH)
+    dispatch.assert_called_once_with()
+
+
+def test_a_league_not_tracked_doesnt_start_it(api, fetch, dispatch):
+    fetch.side_effect = FplNotFoundError("league")
+    api.get(PATH)
+    dispatch.assert_not_called()
 
 
 # --- limits on tracking ----------------------------------------------------------
