@@ -1,17 +1,18 @@
 from typing import Annotated, Optional
 from fastapi import APIRouter, HTTPException, Query, Response
 from src.models.league import LeagueActivityResponse, LeagueStandingsResponse
-from src.routers.live import Live, LiveRoute
+from src.routers.live import STALE_CACHE, Live, LiveRoute
 from src.routers.params import LeagueId, POSTGRES_INT_MAX
 from src.services import league_activity, leagues
 from src.util.database import DataSession
-from src.util.fpl_client import FplNotFoundError
+from src.util.fpl_client import FplNotFoundError, FplUnavailableError
 
 leagues_router = APIRouter()
 
 # Standings move during a gameweek, but a few minutes old is fine for a league page.
 LEAGUE_CACHE = "s-maxage=300, stale-while-revalidate=600"
-# The gameweek pass updates activity hourly.
+# The gameweek pass updates activity hourly, and FPL its live points about every 5
+# minutes.
 ACTIVITY_CACHE = "s-maxage=300"
 
 # Only the first page is saved: the apps show the top 50 only. A new league's first
@@ -53,6 +54,7 @@ def get_league(
 def get_league_activity(
     league_id: LeagueId,
     session: DataSession,
+    live: Live,
     response: Response,
     event: Annotated[
         Optional[int],
@@ -63,15 +65,17 @@ def get_league_activity(
         ),
     ] = None,
 ) -> LeagueActivityResponse:
-    """Get what each team in a classic league did in a gameweek: real transfers, the
-    hit, chip and captain, by team id. Never managers' real names.
+    """Get what each team in a classic league did in a gameweek: real transfers,
+    hit, chip, captain and points, by team id. Never managers' real names.
 
-    Read from what the hourly gameweek pass stored. The first request for a league
-    checks it with FPL and starts tracking it, answering pending with no teams until
-    the next pass. Returns 404 for an unknown league (head-to-head ones included) or
-    gameweek, or one whose deadline hasn't passed; 422 for a league with more than
-    50 teams; 429 when no more leagues can be tracked for now; 503 if FPL can't be
-    reached to check a new league.
+    Read from the hourly gameweek pass. Until it stores a team's final points for the
+    latest gameweek, points are live from FPL's standings, before any hit, with
+    points_live true. A league's first request starts tracking it and answers
+    pending until the next pass.
+
+    404: unknown league (head-to-head too) or gameweek, or deadline not passed. 422:
+    over 50 teams. 429: tracking limit reached. 503: FPL down when checking a new
+    league.
     """
     try:
         gameweek = league_activity.resolve_event(session, event)
@@ -99,8 +103,26 @@ def get_league_activity(
                 "Cache-Control": "no-store",
             },
         ) from exc
-    response.headers["Cache-Control"] = ACTIVITY_CACHE
-    return league_activity.get_activity(session, league_id, gameweek)
+    activity = league_activity.get_activity(session, league_id, gameweek)
+    since = league_activity.live_points_since(session, activity)
+    if since is not None:
+        # Don't hold a pooler connection while FPL answers.
+        session.commit()
+        try:
+            standings = live.call(
+                f"leagues/{league_id}/1",
+                LEAGUE,
+                lambda: leagues.get_standings(league_id),
+            )
+            league_activity.add_live_points(activity, standings, since)
+        except FplNotFoundError:
+            pass
+        except FplUnavailableError:
+            response.headers["Cache-Control"] = STALE_CACHE
+    # Without fresh standings, keep the short cache so live points come back soon.
+    if response.headers.get("Cache-Control") != STALE_CACHE:
+        response.headers["Cache-Control"] = ACTIVITY_CACHE
+    return activity
 
 
 def not_found(detail: str) -> HTTPException:

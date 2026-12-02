@@ -61,8 +61,10 @@ class TeamActivity(BaseModel):
     captain: Optional[int] = None
     vice_captain: Optional[int] = None
     captain_changed: Optional[bool] = None  # null for a team's first stored gameweek
-    # Before the hit, as FPL shows it. Null until the gameweek's points are final.
+    # Before the hit, as FPL shows it. For the latest gameweek, live until the pass
+    # stores the final points; for an older one, null until then.
     points: Optional[int] = None
+    points_live: bool = False  # true while points can still change
 
 
 class LeagueActivityResponse(BaseModel):

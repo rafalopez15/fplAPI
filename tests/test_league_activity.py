@@ -1,7 +1,8 @@
 # pytest fixtures are injected as same-named arguments.
 # pylint: disable=redefined-outer-name
 """GET /api/leagues/{id}/activity: what the gameweek pass stored for a league's
-teams. FPL is called (mocked here) only to check a league before tracking it."""
+teams. FPL is called (mocked here) only to check a league before tracking it, and
+for live points from its standings."""
 
 from datetime import timedelta
 from unittest.mock import Mock
@@ -10,6 +11,7 @@ import pytest
 from sqlalchemy import delete, func, select, update
 from src.db.models import (
     Event,
+    FplSnapshot,
     LeagueTeam,
     SyncRun,
     TeamGameweek,
@@ -19,7 +21,11 @@ from src.db.models import (
 from src.services import league_activity
 from src.util import fpl_client
 from src.util.fpl_client import FplNotFoundError, FplUnavailableError
-from tests.conftest import make_fpl_league_standings, make_fpl_new_entry
+from tests.conftest import (
+    make_fpl_league_standings,
+    make_fpl_new_entry,
+    make_fpl_standing,
+)
 
 PATH = "/api/leagues/5508/activity"
 TEAM_A, TEAM_B = 7700093, 1
@@ -205,7 +211,7 @@ def test_a_tracked_league_is_read_without_calling_fpl(api, fetch, seeded_session
         captain_changed=True,
         points=71,
     )
-    gameweek(seeded_session, TEAM_B)
+    gameweek(seeded_session, TEAM_B, points=55)
     before = seeded_session.scalar(select(TrackedLeague.last_requested_at))
 
     response = api.get(PATH)
@@ -226,7 +232,8 @@ def test_a_tracked_league_is_read_without_calling_fpl(api, fetch, seeded_session
                 "captain": 2,
                 "vice_captain": 1,
                 "captain_changed": False,
-                "points": None,
+                "points": 55,
+                "points_live": False,
             },
             {
                 "entry": TEAM_A,
@@ -239,6 +246,7 @@ def test_a_tracked_league_is_read_without_calling_fpl(api, fetch, seeded_session
                 "vice_captain": 1,
                 "captain_changed": True,
                 "points": 71,
+                "points_live": False,
             },
         ],
     }
@@ -288,6 +296,113 @@ def test_an_earlier_gameweek(api, seeded_session):
 
     assert (body["event"], body["pending"]) == (8, False)
     assert [(t["captain"], t["points"]) for t in body["teams"]] == [(1, 48)]
+
+
+# --- live points ----------------------------------------------------------------
+
+
+def live_standings(**event_totals):
+    """Standings with each team's event_total, keyed "a" and "b"."""
+    return make_fpl_league_standings(
+        results=[
+            make_fpl_standing(TEAM_A, "Amos's Team", 1, event_total=event_totals["a"]),
+            make_fpl_standing(TEAM_B, "Solio Moose", 2, event_total=event_totals["b"]),
+        ]
+    )
+
+
+def two_teams(session, **points):
+    track(session, teams=[(TEAM_A, "Amos's Team", 9), (TEAM_B, "Solio", 9)])
+    gameweek(session, TEAM_A, points=points.get("a"))
+    gameweek(session, TEAM_B, points=points.get("b"))
+
+
+def points_of(body):
+    return [(t["entry"], t["points"], t["points_live"]) for t in body["teams"]]
+
+
+def test_live_points_fill_teams_without_final_ones(api, fetch, seeded_session):
+    two_teams(seeded_session, a=71)
+    fetch.return_value = live_standings(a=60, b=23)
+
+    response = api.get(PATH)
+
+    assert response.status_code == 200
+    assert points_of(response.json()) == [(TEAM_B, 23, True), (TEAM_A, 71, False)]
+    assert response.headers["cache-control"] == "s-maxage=300"
+    fetch.assert_called_once_with(5508, 1)
+    assert seeded_session.get(FplSnapshot, "leagues/5508/1") is not None
+
+
+def test_a_team_missing_from_the_standings_stays_null(api, fetch, seeded_session):
+    two_teams(seeded_session)
+    fetch.return_value = live_standings(a=60, b=None)
+    assert points_of(api.get(PATH).json()) == [
+        (TEAM_B, None, False),
+        (TEAM_A, 60, True),
+    ]
+
+
+@pytest.mark.parametrize(
+    "error, cache",
+    [
+        (FplUnavailableError("down"), "s-maxage=30"),
+        (FplNotFoundError("x"), "s-maxage=300"),
+    ],
+)
+def test_fpl_down_without_a_copy_leaves_live_points_null(
+    api, fetch, seeded_session, error, cache
+):
+    two_teams(seeded_session)
+    fetch.side_effect = error
+
+    response = api.get(PATH)
+
+    assert response.status_code == 200
+    assert points_of(response.json()) == [(TEAM_B, None, False), (TEAM_A, None, False)]
+    assert response.headers["cache-control"] == cache
+
+
+@pytest.mark.parametrize("last_updated", ["2026-10-31T10:59:59Z", None])
+@pytest.mark.parametrize("fpl_down_later", [False, True])
+def test_standings_from_before_the_deadline_leave_live_points_null(
+    api, fetch, seeded_session, last_updated, fpl_down_later
+):
+    # Gameweek 9's deadline is 2026-10-31T11:00Z: these totals are gameweek 8's.
+    two_teams(seeded_session)
+    fetch.return_value = {
+        **live_standings(a=60, b=23),
+        "last_updated_data": last_updated,
+    }
+    if fpl_down_later:
+        api.get(PATH)
+        fetch.side_effect = FplUnavailableError("down")
+
+    response = api.get(PATH)
+
+    assert points_of(response.json()) == [(TEAM_B, None, False), (TEAM_A, None, False)]
+    assert ("x-data-stale-as-of" in response.headers) is fpl_down_later
+
+
+def test_fpl_down_serves_the_saved_standings_marked_stale(api, fetch, seeded_session):
+    two_teams(seeded_session)
+    fetch.return_value = live_standings(a=60, b=23)
+    api.get(PATH)
+    fetch.side_effect = FplUnavailableError("down")
+
+    response = api.get(PATH)
+
+    assert points_of(response.json()) == [(TEAM_B, 23, True), (TEAM_A, 60, True)]
+    assert response.headers["cache-control"] == "s-maxage=30"
+    assert "x-data-stale-as-of" in response.headers
+
+
+def test_an_earlier_gameweek_never_gets_live_points(api, fetch, seeded_session):
+    track(seeded_session, teams=[(TEAM_A, "Amos's Team", 9)])
+    gameweek(seeded_session, TEAM_A, event=8)
+    body = api.get(PATH, params={"event": 8}).json()
+    assert points_of(body) == [(TEAM_A, None, False)]
+    fetch.assert_not_called()
 
 
 def test_real_names_never_leave_the_api(api, fetch, seeded_session):
