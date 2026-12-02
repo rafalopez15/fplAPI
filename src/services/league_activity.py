@@ -4,7 +4,7 @@ check it exists and is small enough, and starts the new-league pass. Until the p
 stores a team's final points for the latest gameweek, its points come from the
 league's standings."""
 
-from datetime import datetime, timedelta
+from datetime import timedelta
 from typing import Optional
 from sqlalchemy import Row, and_, delete, func, select, update
 from sqlalchemy.dialects.postgresql import insert

@@ -102,6 +102,15 @@ def refresh_league(engine: Engine, pacer: Pacer, league_id: int) -> None:
         league_activity.save_teams(session, league_id, standings)
 
 
+def reuse_stored(stored: dict, event: int, captain, captain_changes: dict):
+    """The captain of a gameweek the new-league pass stored without the one before,
+    noting its captain_changed in captain_changes if it's missing."""
+    kept, changed = stored[event]
+    if changed is None and captain is not None:
+        captain_changes[event] = kept != captain
+    return kept
+
+
 def pass_team(engine: Engine, pacer: Pacer, team: tuple, latest: int, types: dict):
     """Store the gameweeks the team is missing, up to latest, and save how far it
     got even if the pass stops part-way.
@@ -118,8 +127,9 @@ def pass_team(engine: Engine, pacer: Pacer, team: tuple, latest: int, types: dic
         try:
             if team[1] is None:
                 pacer.wait()
-                started = fetch_manager(manager_id).get("started_event") or 1
-                done = min(started - 1, latest)
+                done = min(
+                    (fetch_manager(manager_id).get("started_event") or 1) - 1, latest
+                )
             pacer.wait()
             real = real_transfers(fetch_manager_transfers(manager_id), types)
         except FplNotFoundError:
@@ -138,11 +148,8 @@ def pass_team(engine: Engine, pacer: Pacer, team: tuple, latest: int, types: dic
             )
         for event in range(done + 1, latest + 1):
             if event in stored:
-                # Stored by the new-league pass without the gameweek before.
-                kept, changed = stored[event]
-                if changed is None and captain is not None:
-                    captain_changes[event] = kept != captain
-                captain, done = kept, event
+                captain = reuse_stored(stored, event, captain, captain_changes)
+                done = event
                 continue
             pacer.wait()
             try:
@@ -152,11 +159,12 @@ def pass_team(engine: Engine, pacer: Pacer, team: tuple, latest: int, types: dic
                     break
                 done = event
                 continue
-            row = team_gameweeks.build(
-                manager_id, event, picks, real.get(event, []), captain
+            rows.append(
+                team_gameweeks.build(
+                    manager_id, event, picks, real.get(event, []), captain
+                )
             )
-            rows.append(row)
-            captain, done = row["captain"], event
+            captain, done = rows[-1]["captain"], event
     finally:
         if done > (team[1] or 0):
             with Session(engine) as session, session.begin():
