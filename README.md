@@ -46,6 +46,7 @@ cp .env.example .env           # then fill in DATABASE_URL
 | `DATABASE_MAX_OVERFLOW` | No | Extra connections allowed under load (default 2) |
 | `SUPABASE_URL` | No | The Supabase project whose sign-in tokens `/api/me` accepts, e.g. `https://<ref>.supabase.co`. Without it, account routes return 503 (see Sign-in) |
 | `SUPABASE_SECRET_KEY` | No | The same project's secret key, for deleting accounts (`DELETE /api/me`). Without it, deleting returns 503. Never commit or log it |
+| `GITHUB_DISPATCH_TOKEN` | No | GitHub token that lets a new league's first activity request start the [new-league pass](#gameweek-pass-league-activity). Without it, new leagues wait for the hourly pass. Never commit or log it |
 | `TEST_DATABASE_URL` | For tests | Local Postgres used by the test suite (see Tests and linting) |
 
 The app won't start if a required variable is missing.
@@ -112,9 +113,13 @@ python -m src.jobs.sync_bootstrap
 If the sync stops, the **Stale sync alert** workflow notices, though GitHub runs its hourly schedule only a few times a day, so it can take hours: it reads production's `/healthcheck`, and while the last sync is more than 3 hours old it keeps a "Production sync is stale" issue open, which GitHub emails. It closes the issue once the sync recovers.
 
 ### Gameweek pass (league activity)
-`GET /api/leagues/{id}/activity` shows what each team in a classic league did in a gameweek: real transfers (Wildcard and Free Hit churn removed), the hit, chip, captain and points. Points are final once the gameweek is `data_checked` and the pass has stored them; until then, the latest gameweek's are live from the league's standings (`points_live: true`), its only FPL call per request besides checking a new league. The first request for a league checks it with FPL and starts tracking it; it answers `"pending": true` until the **gameweek pass** has run.
+`GET /api/leagues/{id}/activity` shows what each team in a classic league did in a gameweek: real transfers (Wildcard and Free Hit churn removed), the hit, chip, captain and points. Points are final once the gameweek is `data_checked` and the pass has stored them; until then, the latest gameweek's are live from the league's standings (`points_live: true`), its only FPL call per request besides checking a new league. The first request for a league checks it with FPL, starts tracking it and starts the **new-league pass**; it answers `"pending": true` until that pass has stored the latest gameweek for every team.
 
 The pass is its own job in the hourly workflow (`gameweek-pass-production` and `gameweek-pass-staging`), after the sync. It stops tracking leagues nobody has asked about for 14 days, refreshes each tracked league's teams, and stores a `team_gameweeks` row for every team and gameweek it's missing, backfilling a new team's season. It paces itself at about 5 FPL calls a second and stops after 40 minutes; the next run carries on. Each run is recorded in `sync_runs` with kind `team_gameweeks`, and its FPL calls in `fpl_calls` with caller `gameweek_pass`.
+
+The **new-league pass** (`new-leagues.yml`, `python -m src.jobs.gameweek_pass --new-leagues`) gets a new league's latest gameweek on screen in about a minute instead of after the next hourly pass. The API starts it through GitHub's workflow dispatch API with `GITHUB_DISPATCH_TOKEN`, against production's database from production and staging's from previews. It reads the teams of every league not read yet and stores the latest gameweek for each team the hourly pass hasn't reached, two FPL calls a team. The hourly pass backfills the earlier gameweeks, skipping the one already stored. A run GitHub replaces while it's queued loses nothing, since each run takes every league waiting. Both passes take turns calling FPL through a Postgres advisory lock, so together they keep to about 5 calls a second: the new-league pass holds it for its whole run (at most 10 minutes), the hourly pass for each league or team. Runs are recorded in `sync_runs` with kind `new_leagues`, and FPL calls with caller `new_leagues`.
+
+To set up the token: a fine-grained personal access token for this repository with **Actions: Read and write** only, as for the [hourly trigger](#hourly-trigger-supabase-pg_cron) but a token of its own, with an expiry date. Put it in Vercel as `GITHUB_DISPATCH_TOKEN` for Production and Preview, marked **Sensitive**. Without it nothing breaks: new leagues wait for the hourly pass.
 
 Limits on what public requests can start: leagues of up to 50 teams (422 otherwise), 200 tracked leagues, and 20 new ones an hour (429 with `Retry-After: 3600`).
 
@@ -291,6 +296,7 @@ In the Vercel project, under **Settings → Environment Variables**, set:
 | `DATABASE_URL` | Production: production's **transaction pooler** URL, as [the API's role](#the-apis-database-role). Preview: the same for [staging](#staging-database-for-previews). Mark both **Sensitive**. |
 | `SUPABASE_URL` | Optional. Preview: staging's project URL (`https://<ref>.supabase.co`). Production: production's, once its sign-in is set up (FPL-55). Not secret. |
 | `SUPABASE_SECRET_KEY` | Optional, for account deletion. Preview: staging's secret key. Production: production's, with FPL-55. Mark it **Sensitive**. |
+| `GITHUB_DISPATCH_TOKEN` | Optional, to start the new-league pass. The same token for Production and Preview. Mark it **Sensitive**. |
 
 Get it from **Connect → Transaction pooler** in Supabase and change it as in the Database section: `postgresql+psycopg://` at the start, `?sslmode=require` at the end. It ends in `:6543/postgres?sslmode=require`.
 

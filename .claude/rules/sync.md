@@ -28,6 +28,14 @@ paths:
 - **Commit per team,** saving progress in a `finally`, so the time limit or FPL's first 503 stops it without losing work. `teams_tracked.last_event` is where the next run carries on.
 - New FPL calls go through `Pacer.wait()`. Tests patch `job.time` with a fake clock.
 
+### New-league pass
+
+`--new-leagues` (`new-leagues.yml`, started by the API via `src/util/github.py`) reads each league whose `teams_updated_at` is null and stores only the latest gameweek for its teams with a null `last_event`, leaving `last_event` alone. A picks 404 there costs one `entry/{id}/` call: a team started after the deadline gets `last_event` set to the latest, anything else waits for the hourly pass.
+
+- **The hourly pass skips gameweeks already stored only on a team's first backfill** (`last_event` null), filling in their `captain_changed`. A team whose `last_event` is set back to a number is fetched again.
+- **Take turns with `turn(engine)`** (a transaction-level advisory lock) around every FPL call: the new-league pass holds it for its whole run, the hourly pass per league, team and points fetch. Two passes calling at once would double the pace.
+- Own concurrency groups (`new-leagues`, `staging-new-leagues`), never the database ones.
+
 ## Kit colors
 
 `KIT_COLORS` in `src/services/teams.py` is keyed by FPL's team `code` (stable across seasons, unlike `id`). **Each summer, add the promoted clubs and drop the relegated ones.** Nothing flags a missing club: the test only checks there are 20 entries, so CI stays green while new clubs get `null` colors.
