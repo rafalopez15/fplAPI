@@ -1,7 +1,7 @@
 from typing import Annotated, Optional
 from fastapi import APIRouter, HTTPException, Query, Response
 from src.models.league import LeagueActivityResponse, LeagueStandingsResponse
-from src.routers.live import Live, LiveRoute
+from src.routers.live import STALE_CACHE, Live, LiveRoute
 from src.routers.params import LeagueId, POSTGRES_INT_MAX
 from src.services import league_activity, leagues
 from src.util.database import DataSession
@@ -104,7 +104,8 @@ def get_league_activity(
             },
         ) from exc
     activity = league_activity.get_activity(session, league_id, gameweek)
-    if league_activity.needs_live_points(session, activity):
+    since = league_activity.live_points_since(session, activity)
+    if since is not None:
         # Don't hold a pooler connection while FPL answers.
         session.commit()
         try:
@@ -113,11 +114,13 @@ def get_league_activity(
                 LEAGUE,
                 lambda: leagues.get_standings(league_id),
             )
-            league_activity.add_live_points(activity, standings)
-        except (FplNotFoundError, FplUnavailableError):
+            league_activity.add_live_points(activity, standings, since)
+        except FplNotFoundError:
             pass
-    # A stale copy of the standings keeps Live's short cache.
-    if "X-Data-Stale-As-Of" not in response.headers:
+        except FplUnavailableError:
+            response.headers["Cache-Control"] = STALE_CACHE
+    # Without fresh standings, keep the short cache so live points come back soon.
+    if response.headers.get("Cache-Control") != STALE_CACHE:
         response.headers["Cache-Control"] = ACTIVITY_CACHE
     return activity
 

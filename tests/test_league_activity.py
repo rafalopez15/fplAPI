@@ -343,9 +343,15 @@ def test_a_team_missing_from_the_standings_stays_null(api, fetch, seeded_session
     ]
 
 
-@pytest.mark.parametrize("error", [FplUnavailableError("down"), FplNotFoundError("x")])
+@pytest.mark.parametrize(
+    "error, cache",
+    [
+        (FplUnavailableError("down"), "s-maxage=30"),
+        (FplNotFoundError("x"), "s-maxage=300"),
+    ],
+)
 def test_fpl_down_without_a_copy_leaves_live_points_null(
-    api, fetch, seeded_session, error
+    api, fetch, seeded_session, error, cache
 ):
     two_teams(seeded_session)
     fetch.side_effect = error
@@ -354,7 +360,28 @@ def test_fpl_down_without_a_copy_leaves_live_points_null(
 
     assert response.status_code == 200
     assert points_of(response.json()) == [(TEAM_B, None, False), (TEAM_A, None, False)]
-    assert response.headers["cache-control"] == "s-maxage=300"
+    assert response.headers["cache-control"] == cache
+
+
+@pytest.mark.parametrize("last_updated", ["2026-10-31T10:59:59Z", None])
+@pytest.mark.parametrize("fpl_down_later", [False, True])
+def test_standings_from_before_the_deadline_leave_live_points_null(
+    api, fetch, seeded_session, last_updated, fpl_down_later
+):
+    # Gameweek 9's deadline is 2026-10-31T11:00Z: these totals are gameweek 8's.
+    two_teams(seeded_session)
+    fetch.return_value = {
+        **live_standings(a=60, b=23),
+        "last_updated_data": last_updated,
+    }
+    if fpl_down_later:
+        api.get(PATH)
+        fetch.side_effect = FplUnavailableError("down")
+
+    response = api.get(PATH)
+
+    assert points_of(response.json()) == [(TEAM_B, None, False), (TEAM_A, None, False)]
+    assert ("x-data-stale-as-of" in response.headers) is fpl_down_later
 
 
 def test_fpl_down_serves_the_saved_standings_marked_stale(api, fetch, seeded_session):

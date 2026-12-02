@@ -3,7 +3,7 @@ it. The first request for a league starts tracking it, after one call to FPL to
 check it exists and is small enough. Until the pass stores a team's final points for
 the latest gameweek, its live points come from the league's standings."""
 
-from datetime import timedelta
+from datetime import datetime, timedelta
 from typing import Optional
 from sqlalchemy import and_, delete, func, select, update
 from sqlalchemy.dialects.postgresql import insert
@@ -203,18 +203,29 @@ def get_activity(
     )
 
 
-def needs_live_points(session: Session, activity: LeagueActivityResponse) -> bool:
-    """Whether a listed team is missing final points for the latest gameweek, the
-    only one the standings' event_total covers."""
-    return any(team.points is None for team in activity.teams) and (
-        activity.event == latest_event(session)
+def live_points_since(
+    session: Session, activity: LeagueActivityResponse
+) -> Optional[datetime]:
+    """The gameweek's deadline when it's the latest and a listed team is missing
+    final points, else None: the standings' event_total covers only the latest."""
+    if all(team.points is not None for team in activity.teams):
+        return None
+    return session.scalar(
+        select(Event.deadline_time).where(
+            Event.id == activity.event, Event.id == latest_event(session)
+        )
     )
 
 
 def add_live_points(
-    activity: LeagueActivityResponse, standings: LeagueStandingsResponse
+    activity: LeagueActivityResponse,
+    standings: LeagueStandingsResponse,
+    since: datetime,
 ) -> None:
-    """Give each team without final points its event_total from the standings."""
+    """Give each team without final points its event_total from the standings,
+    unless they were last updated before the deadline, in the gameweek before."""
+    if standings.last_updated is None or standings.last_updated < since:
+        return
     live = {row.entry: row.event_total for row in standings.standings}
     for team in activity.teams:
         if team.points is None and live.get(team.entry) is not None:
