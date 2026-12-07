@@ -106,7 +106,7 @@ def test_a_new_league_is_tracked_and_pending(api, fetch, seeded_session):
         "pending": True,
         "teams": [],
     }
-    assert response.headers["cache-control"] == "s-maxage=300"
+    assert response.headers["cache-control"] == "s-maxage=10"
     fetch.assert_called_once_with(5508, 1)
     assert tracked_ids(seeded_session) == [5508]
 
@@ -281,10 +281,12 @@ def test_pending_while_a_team_is_behind_with_the_rest_listed(api, seeded_session
     gameweek(seeded_session, TEAM_A)
     gameweek(seeded_session, TEAM_B, event=8)
 
-    body = api.get(PATH).json()
+    response = api.get(PATH)
+    body = response.json()
 
     assert body["pending"] is True
     assert [team["entry"] for team in body["teams"]] == [TEAM_A]
+    assert response.headers["cache-control"] == "s-maxage=300"
 
 
 @pytest.mark.usefixtures("fetch")
@@ -296,8 +298,10 @@ def test_pending_before_the_pass_reaches_the_league(
     api, seeded_session, teams, refreshed
 ):
     track(seeded_session, teams=teams, refreshed=refreshed)
-    body = api.get(PATH).json()
+    response = api.get(PATH)
+    body = response.json()
     assert (body["pending"], body["teams"]) == (True, [])
+    assert response.headers["cache-control"] == "s-maxage=10"
 
 
 @pytest.mark.usefixtures("fetch")
@@ -314,7 +318,9 @@ def test_a_gameweek_stored_before_the_backfill_is_not_pending(api, seeded_sessio
 @pytest.mark.usefixtures("fetch")
 def test_an_empty_league_after_the_pass_is_not_pending(api, seeded_session):
     track(seeded_session)
-    assert api.get(PATH).json()["pending"] is False
+    response = api.get(PATH)
+    assert response.json()["pending"] is False
+    assert response.headers["cache-control"] == "s-maxage=300"
 
 
 @pytest.mark.usefixtures("fetch")
