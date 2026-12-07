@@ -14,6 +14,8 @@ LEAGUE_CACHE = "s-maxage=300, stale-while-revalidate=600"
 # The gameweek pass updates activity hourly, and FPL its live points about every 5
 # minutes.
 ACTIVITY_CACHE = "s-maxage=300"
+# A new league's teams arrive within about a minute, and this answer calls no FPL.
+PENDING_CACHE = "s-maxage=10"
 
 # Only the first page is saved: the apps show the top 50 only. A new league's first
 # page has no standings but lists its teams in new_entries, so it's kept.
@@ -121,7 +123,8 @@ def get_league_activity(
             response.headers["Cache-Control"] = STALE_CACHE
     # Without fresh standings, keep the short cache so live points come back soon.
     if response.headers.get("Cache-Control") != STALE_CACHE:
-        response.headers["Cache-Control"] = ACTIVITY_CACHE
+        waiting = activity.pending and not activity.teams
+        response.headers["Cache-Control"] = PENDING_CACHE if waiting else ACTIVITY_CACHE
     return activity
 
 

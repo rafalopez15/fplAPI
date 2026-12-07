@@ -13,5 +13,6 @@ Vercel's CDN does the caching; there are no in-memory caches, since Vercel insta
 - **Left alone:** live routes and stale snapshots (they set their own), `/api/me` (`never_cache_accounts` makes it `private, no-store`), errors (a cached 503 would outlive the outage) and `/healthcheck`.
 - **`GET` only,** so CORS preflight `OPTIONS` 200s aren't cached.
 - **Live routes** on success: `s-maxage=60` (manager, transfers, picks, live points, live fixtures) or 300 (history, league standings), with `stale-while-revalidate`. Errors send `no-store`; a stale snapshot sends `s-maxage=30`.
+- **League activity** sets `s-maxage=300`, except `s-maxage=10` while it's pending with no teams listed, so a new league's teams show within about a minute. That answer makes no FPL call; a pending one with teams listed fetches live standings, so it keeps 300.
 - **Cached responses must carry `Vary: Origin`** once CORS exists (FPL-69), or the CDN can serve a browser a copy cached without its CORS headers.
 - **Checking it:** the CDN consumes `s-maxage` and sends clients `public, max-age=0, must-revalidate`, so check for `x-vercel-cache: HIT` on a repeat request, not the header.
