@@ -57,11 +57,14 @@ def dispatch(monkeypatch):
     return mock
 
 
-def track(session, league_id=5508, teams=(), refreshed=True):
+def track(
+    session, league_id=5508, teams=(), refreshed=True, created_ago=timedelta(days=1)
+):
     """A tracked league with these (manager_id, name, last_event) teams."""
     session.add(
         TrackedLeague(
             league_id=league_id,
+            created_at=func.now() - created_ago,
             last_requested_at=func.now() - timedelta(days=1),
             teams_updated_at=func.now() if refreshed else None,
         )
@@ -106,7 +109,7 @@ def test_a_new_league_is_tracked_and_pending(api, fetch, seeded_session):
         "pending": True,
         "teams": [],
     }
-    assert response.headers["cache-control"] == "s-maxage=300"
+    assert response.headers["cache-control"] == "s-maxage=10"
     fetch.assert_called_once_with(5508, 1)
     assert tracked_ids(seeded_session) == [5508]
 
@@ -275,29 +278,67 @@ def test_a_tracked_league_is_read_without_calling_fpl(api, fetch, seeded_session
     assert seeded_session.scalar(select(TrackedLeague.last_requested_at)) > before
 
 
+# The new-league pass takes a minute or so; a league pending for longer is waiting
+# for the hourly pass.
+PENDING_CACHES = pytest.mark.parametrize(
+    "created_ago, cache",
+    [
+        (timedelta(minutes=4), "s-maxage=10"),
+        (timedelta(minutes=6), "s-maxage=300"),
+    ],
+)
+
+
 @pytest.mark.usefixtures("fetch")
-def test_pending_while_a_team_is_behind_with_the_rest_listed(api, seeded_session):
-    track(seeded_session, teams=[(TEAM_A, "Amos's Team", 9), (TEAM_B, "Solio", 8)])
+@PENDING_CACHES
+def test_pending_while_a_team_is_behind_with_the_rest_listed(
+    api, seeded_session, created_ago, cache
+):
+    track(
+        seeded_session,
+        teams=[(TEAM_A, "Amos's Team", 9), (TEAM_B, "Solio", 8)],
+        created_ago=created_ago,
+    )
     gameweek(seeded_session, TEAM_A)
     gameweek(seeded_session, TEAM_B, event=8)
 
-    body = api.get(PATH).json()
+    response = api.get(PATH)
+    body = response.json()
 
     assert body["pending"] is True
     assert [team["entry"] for team in body["teams"]] == [TEAM_A]
+    assert response.headers["cache-control"] == cache
+
+
+def test_fpl_down_keeps_the_stale_cache_for_a_new_league(api, fetch, seeded_session):
+    track(
+        seeded_session,
+        teams=[(TEAM_A, "Amos's Team", 9), (TEAM_B, "Solio", 8)],
+        created_ago=timedelta(0),
+    )
+    gameweek(seeded_session, TEAM_A)
+    fetch.side_effect = FplUnavailableError("down")
+
+    response = api.get(PATH)
+
+    assert response.json()["pending"] is True
+    assert response.headers["cache-control"] == "s-maxage=30"
 
 
 @pytest.mark.usefixtures("fetch")
 @pytest.mark.parametrize(
-    "teams, refreshed",
-    [([], False), ([(TEAM_A, "Amos's Team", None)], True)],
+    "league",
+    [{"refreshed": False}, {"teams": [(TEAM_A, "Amos's Team", None)]}],
 )
+@PENDING_CACHES
 def test_pending_before_the_pass_reaches_the_league(
-    api, seeded_session, teams, refreshed
+    api, seeded_session, league, created_ago, cache
 ):
-    track(seeded_session, teams=teams, refreshed=refreshed)
-    body = api.get(PATH).json()
+    track(seeded_session, created_ago=created_ago, **league)
+    response = api.get(PATH)
+    body = response.json()
     assert (body["pending"], body["teams"]) == (True, [])
+    assert response.headers["cache-control"] == cache
 
 
 @pytest.mark.usefixtures("fetch")
@@ -313,8 +354,10 @@ def test_a_gameweek_stored_before_the_backfill_is_not_pending(api, seeded_sessio
 
 @pytest.mark.usefixtures("fetch")
 def test_an_empty_league_after_the_pass_is_not_pending(api, seeded_session):
-    track(seeded_session)
-    assert api.get(PATH).json()["pending"] is False
+    track(seeded_session, created_ago=timedelta(0))
+    response = api.get(PATH)
+    assert response.json()["pending"] is False
+    assert response.headers["cache-control"] == "s-maxage=300"
 
 
 @pytest.mark.usefixtures("fetch")

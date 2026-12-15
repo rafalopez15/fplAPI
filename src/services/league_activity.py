@@ -32,6 +32,8 @@ NEW_LEAGUE_LIMIT = 20  # per NEW_LEAGUE_WINDOW
 NEW_LEAGUE_WINDOW = timedelta(hours=1)
 # No exact wait exists for the total cap, so both answers use the window.
 RETRY_AFTER = 3600
+# How long a league counts as new: enough for the new-league pass to store its teams.
+NEW_LEAGUE_AGE = timedelta(minutes=5)
 # A league nobody has asked about for this long stops being tracked.
 MAX_IDLE = timedelta(days=14)
 
@@ -121,6 +123,17 @@ def track(session: Session, league_id: int) -> None:
     session.commit()
     if new:
         github.start_new_league_pass()
+
+
+def is_new(session: Session, league_id: int) -> bool:
+    """Whether the league was first tracked within NEW_LEAGUE_AGE."""
+    return bool(
+        session.scalar(
+            select(TrackedLeague.created_at > func.now() - NEW_LEAGUE_AGE).where(
+                TrackedLeague.league_id == league_id
+            )
+        )
+    )
 
 
 def purge(session: Session) -> int:
