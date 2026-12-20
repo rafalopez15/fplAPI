@@ -20,8 +20,8 @@ import sys
 from datetime import datetime, timezone
 from typing import Callable, Optional
 import requests
-from sqlalchemy import Engine, func, select, tuple_, update
-from sqlalchemy.dialects.postgresql import insert
+from sqlalchemy import Engine, bindparam, column, func, select, tuple_, update
+from sqlalchemy.dialects.postgresql import JSONB, insert
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 from src.db.models import (
@@ -98,22 +98,32 @@ def upsert(session: Session, model: type[Base], rows: list[dict]) -> int:
 
     Rows identical to what's stored are skipped by Postgres itself, so they get no
     new row version and keep their updated_at: updated_at means "last changed".
+
+    The rows go as one JSON parameter, so the SQL is short and never varies:
+    pg_stat_statements keeps every distinct text, and Supabase rereads it each minute.
     """
     if not rows:
         return 0
-    statement = insert(model).values(rows)
-    keys = [column.name for column in model.__table__.primary_key]
-    columns = [name for name in rows[0] if name not in keys]
+    table = model.__table__
+    names = list(rows[0])
+    source = (
+        func.jsonb_to_recordset(bindparam("rows", rows, JSONB))
+        .table_valued(*(column(name, table.c[name].type) for name in names))
+        .render_derived(with_types=True)
+    )
+    statement = insert(model).from_select(names, select(source))
+    keys = [key.name for key in table.primary_key]
+    columns = [name for name in names if name not in keys]
     changes = {name: statement.excluded[name] for name in columns}
     changes["updated_at"] = func.now()
-    stored = tuple_(*(model.__table__.c[name] for name in columns))
+    stored = tuple_(*(table.c[name] for name in columns))
     incoming = tuple_(*(statement.excluded[name] for name in columns))
     statement = statement.on_conflict_do_update(
         index_elements=keys, set_=changes, where=stored.is_distinct_from(incoming)
     )
     # RETURNING lists only the rows Postgres inserted or updated, not skipped ones.
     # (rowcount isn't reliable for multi-row inserts.)
-    returned = session.execute(statement.returning(*model.__table__.primary_key))
+    returned = session.execute(statement.returning(*table.primary_key))
     return len(returned.all())
 
 
