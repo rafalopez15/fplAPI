@@ -3,11 +3,13 @@
 import logging
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
+from unittest.mock import Mock
 from uuid import uuid4
 
 import pytest
 import requests
 from sqlalchemy import func, select, text
+from sqlalchemy.dialects import postgresql
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session
 from src.db.models import (
@@ -163,6 +165,22 @@ def test_raw_strings_equal_to_stored_values_are_unchanged(engine, bootstrap):
         assert (
             job.upsert(session, Element, [job.to_row(Element, make_element(id=1))]) == 0
         )
+
+
+def test_upsert_sends_the_same_sql_for_any_rows(db_session, monkeypatch):
+    # pg_stat_statements keeps each distinct statement's text.
+    execute = Mock(wraps=db_session.execute)
+    monkeypatch.setattr(db_session, "execute", execute)
+    teams = [job.to_row(Team, make_team(id=n, code=n)) for n in range(1, 4)]
+
+    assert job.upsert(db_session, Team, teams[:1]) == 1
+    assert job.upsert(db_session, Team, teams) == 2
+
+    one, three = (
+        str(call.args[0].compile(dialect=postgresql.dialect()))
+        for call in execute.call_args_list
+    )
+    assert one == three
 
 
 def test_players_fpl_drops_are_kept(engine, bootstrap):
