@@ -26,5 +26,5 @@ def get_standings(league_id: int, page: int = 1) -> LeagueStandingsResponse:
             new_entries.get("results") or [], NewEntry, "new entry", "entry"
         ),
         new_entries_has_next=new_entries.get("has_next", False),
-        start_event=league.get("start_event"),
+        start_event=league.get("start_event") or 1,
     )

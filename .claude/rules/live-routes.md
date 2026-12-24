@@ -10,6 +10,7 @@ paths:
   - "src/services/managers.py"
   - "src/services/leagues.py"
   - "src/services/league_activity.py"
+  - "src/services/past_standings.py"
   - "src/services/events.py"
   - "src/services/snapshots.py"
   - "src/services/transfer_points.py"
@@ -20,6 +21,7 @@ paths:
   - "tests/test_managers.py"
   - "tests/test_leagues.py"
   - "tests/test_league_activity.py"
+  - "tests/test_past_standings.py"
   - "tests/test_event_*.py"
   - "tests/test_transfer_points.py"
   - "tests/test_fpl_client.py"
@@ -49,7 +51,8 @@ paths:
 ## Route behaviour
 
 - **Leagues on `/managers/{id}`:** classic leagues from the same `entry/{id}/` call, invitational first then smallest. Head-to-head or unreadable leagues are left out.
-- **League standings:** never `player_name`. Teams that just joined are only in FPL's `new_entries` until the next gameweek update, so the response returns them as `new_entries` (first page of 50). A page past the end is 200 with no standings. FPL's 404 for a head-to-head league is `"League not found"`.
+- **League standings:** never `player_name`. `start_event` is the gameweek the league counts points from, on past standings too (null there until the pass has read the league). Teams that just joined are only in FPL's `new_entries` until the next gameweek update, so the response returns them as `new_entries` (first page of 50). A page past the end is 200 with no standings. FPL's 404 for a head-to-head league is `"League not found"`.
+- **Past standings** (`/leagues/{id}?event=n`, before the latest gameweek) come from `team_totals`, not FPL, and use league activity's tracking, limits and errors (its own 422 detail). `pending`, with no standings, until every team's `totals_event` reaches the gameweek. Points count from the league's `start_event`; before it the table is empty. Ties share a rank and go by team id; a team with no total is last, with null total, rank and `event_total`. Only today's teams are listed, so one that left is missing from past tables too. `event_total` is the gameweek's points before any hit, so it can differ from the change in `total`. The latest gameweek, or no `event`, is FPL's live standings.
 - **League activity** reads what the gameweek pass stored, so it isn't a `Live` route. While a listed team has no final points for the latest gameweek, it fetches standings page 1 through `Live` (same snapshot key as `/leagues/{id}`) and fills those teams' `points` from `event_total`, with `points_live: true` unless the gameweek is `data_checked` (the new-league pass stores a final gameweek before its points); FPL's standings refresh about every 5 minutes. Standings with no `last_updated`, or one before the gameweek's deadline, are the gameweek before's and leave points null. FPL down without a snapshot leaves them null with `s-maxage=30`, never a 503. A new league costs one standings call (404, 422 past one page and CDN-cached an hour, 503 if FPL is down) and is tracked within 200 leagues and 20 new an hour (429, `Retry-After: 3600`). Once tracked, it starts the new-league pass (`sync.md`) if `GITHUB_DISPATCH_TOKEN` is set and it runs on Vercel; a failed start is only logged. `pending` is true while any team has no row for the gameweek and its `last_event` is behind it. A gameweek whose deadline hasn't passed is 404 `"Event deadline hasn't passed"`.
 - **Picks:** without `?event=`, one extra call to `fetch_manager()` for `current_event`; 404 before the first deadline.
 - **Live points:** flattened to `id`, `total_points`, `minutes` per player. 200 `[]` before the gameweek starts.
