@@ -96,7 +96,7 @@ def stop_tracking(engine: Engine, league_id: int) -> None:
 
 def refresh_league(engine: Engine, pacer: Pacer, league_id: int) -> None:
     """Store the league's current teams. A league FPL no longer has, or that has
-    outgrown one page, is dropped."""
+    outgrown the team limit, is dropped."""
     pacer.wait()
     try:
         standings = leagues.get_standings(league_id)

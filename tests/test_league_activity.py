@@ -126,6 +126,10 @@ def test_a_new_league_is_tracked_and_pending(api, fetch, seeded_session):
                 "results": [make_fpl_new_entry(8533420, "Kt")],
             },
         },
+        make_fpl_league_standings(
+            results=[make_fpl_standing(n, f"T{n}", n) for n in range(1, 41)],
+            new_entries=[make_fpl_new_entry(n, f"T{n}") for n in range(41, 52)],
+        ),
     ],
 )
 def test_a_league_over_one_page_is_too_big(api, fetch, seeded_session, standings):

@@ -28,6 +28,7 @@ from src.util import github
 # Each tracked league costs FPL calls every gameweek, so public requests can only
 # start so many.
 LEAGUE_LIMIT = 200
+TEAM_LIMIT = 50  # one page of standings
 NEW_LEAGUE_LIMIT = 20  # per NEW_LEAGUE_WINDOW
 NEW_LEAGUE_WINDOW = timedelta(hours=1)
 # No exact wait exists for the total cap, so both answers use the window.
@@ -47,7 +48,7 @@ class DeadlineNotPassedError(Exception):
 
 
 class LeagueTooBigError(Exception):
-    """The league has more than one page of teams."""
+    """The league has more than TEAM_LIMIT teams."""
 
 
 class TooManyLeaguesError(Exception):
@@ -97,8 +98,12 @@ def check_limits(session: Session) -> None:
 
 
 def too_big(standings: LeagueStandingsResponse) -> bool:
-    """Whether the league has more than one page of teams."""
-    return standings.has_next or standings.new_entries_has_next
+    """Whether the league has more than TEAM_LIMIT teams, ranked and new together."""
+    return (
+        standings.has_next
+        or standings.new_entries_has_next
+        or len(standings.standings) + len(standings.new_entries) > TEAM_LIMIT
+    )
 
 
 def track(session: Session, league_id: int) -> None:
@@ -106,7 +111,7 @@ def track(session: Session, league_id: int) -> None:
 
     A new league is checked with FPL first: FplNotFoundError if it doesn't exist
     (or is head-to-head), FplUnavailableError if FPL is down, LeagueTooBigError past
-    one page of teams, TooManyLeaguesError past the limits. Once it's tracked, the
+    TEAM_LIMIT teams, TooManyLeaguesError past the limits. Once it's tracked, the
     new-league pass is started.
     """
     new = session.get(TrackedLeague, league_id) is None
