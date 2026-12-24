@@ -187,6 +187,24 @@ def test_pending_until_every_teams_totals_are_read(api, seeded_session, totals_e
     assert response.headers["cache-control"] == "s-maxage=10"
 
 
+@pytest.mark.parametrize("dropped", [TrackedLeague, LeagueTeam])
+def test_pending_if_the_league_is_dropped_mid_request(
+    api, seeded_session, monkeypatch, dropped
+):
+    track(seeded_session, {1: {8: 20}})
+    monkeypatch.setattr(
+        league_activity,
+        "track",
+        lambda session, league_id: session.execute(
+            delete(dropped).where(dropped.league_id == league_id)
+        ),
+    )
+    response = api.get(PATH)
+    assert table(response) == []
+    assert response.json()["pending"] is True
+    assert response.headers["cache-control"] == "s-maxage=10"
+
+
 def test_a_request_keeps_the_league_tracked(api, seeded_session):
     track(seeded_session, {1: {8: 20}})
     api.get(PATH)

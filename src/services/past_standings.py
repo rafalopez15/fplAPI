@@ -43,16 +43,16 @@ def get_past_standings(
     on points go by team id, and teams with no total come last.
 
     pending, with no standings, until every team's history has been read as far as
-    the gameweek. Empty for a gameweek before the league started.
+    the gameweek, or if the gameweek pass drops the league during the request. Empty
+    for a gameweek before the league started.
     """
-    league = session.get_one(TrackedLeague, league_id)
-    start = league.start_event
-    past = PastStandingsResponse(
-        id=league_id, name=league.name, start_event=start, event=event
-    )
-    if start is None:
+    past = PastStandingsResponse(id=league_id, event=event)
+    league = session.get(TrackedLeague, league_id)
+    if league is None or league.start_event is None:
         past.pending = True
         return past
+    start = league.start_event
+    past.name, past.start_event = league.name, start
     if event < start:
         return past
     teams = session.execute(
@@ -72,7 +72,10 @@ def get_past_standings(
         .where(LeagueTeam.league_id == league_id)
         .order_by(LeagueTeam.manager_id)
     ).all()
-    if any(team.totals_event is None or team.totals_event < event for team in teams):
+    # No teams means the league was dropped since it was read above.
+    if not teams or any(
+        team.totals_event is None or team.totals_event < event for team in teams
+    ):
         past.pending = True
         return past
     now = league_totals(session, league_id, event, start)
