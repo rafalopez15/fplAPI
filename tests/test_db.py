@@ -16,8 +16,6 @@ from src.db.models import (
     PlayerFixtureHistory,
     SyncRun,
     Team,
-    TrackedLeague,
-    TrackedTeam,
 )
 from tests.conftest import alembic_config, make_element
 
@@ -205,13 +203,3 @@ def test_sync_run_defaults(db_session):
     assert run.id is not None
     assert run.started_at is not None
     assert run.finished_at is None
-
-
-@pytest.mark.parametrize(
-    "model, columns",
-    [(TrackedTeam, ["totals_event"]), (TrackedLeague, ["name", "start_event"])],
-)
-def test_queries_skip_new_columns_until_production_has_them(model, columns):
-    # The API can deploy before the migration adds them.
-    query = str(select(model))
-    assert not [c for c in columns if f"{model.__tablename__}.{c}" in query]

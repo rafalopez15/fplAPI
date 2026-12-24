@@ -23,14 +23,15 @@ paths:
 `gameweek_pass.py` runs as its own job after the sync, even if the sync failed, never after a failed migration.
 
 - **Own concurrency groups** (`gameweek-pass`, `staging-gameweek-pass`) and a 55-minute timeout. Never put it in `database` / `staging-database`: a 40-minute job there holds migrations up, and GitHub cancels a migration run left waiting (why: FPL-139).
-- Order: purge leagues idle 14 days, refresh each tracked league's teams, then each team behind the latest passed deadline: `/transfers/` once, `picks` per missing gameweek. Last, `history/` once for each team with a `data_checked` gameweek whose `points` are null; the gameweek in progress stays null.
+- Order: purge leagues idle 14 days, refresh each tracked league's teams, then each team behind the latest passed deadline: `/transfers/` once, `picks` per missing gameweek. Last, `history/` once for each team with a `data_checked` gameweek whose `points` are null or whose `totals_event` is behind the latest one, storing both; the gameweek in progress stays null.
 - **A row per team per gameweek,** even a quiet one. A team seen for the first time starts at its `started_event` (one `entry/{id}/` call), so one created after the deadline isn't left pending all week. After that, a picks 404 for the latest gameweek means not published yet and waits for the next run.
+- **Season totals** go in `team_totals`, hits taken off, with the gameweek's `points` before any hit, up to the latest `data_checked` gameweek. `teams_tracked.totals_event` says how far a team's history was read: use it, not a missing total, to tell whether totals are still to come, because a team created later never has one for an earlier gameweek. A history 404 counts as read.
 - **Commit per team,** saving progress in a `finally`, so the time limit or FPL's first 503 stops it without losing work. `teams_tracked.last_event` is where the next run carries on.
 - New FPL calls go through `Pacer.wait()`. Tests patch `job.time` with a fake clock.
 
 ### New-league pass
 
-`--new-leagues` (`new-leagues.yml`, started by the API via `src/util/github.py`) reads each league whose `teams_updated_at` is null and stores only the latest gameweek for its teams with a null `last_event`, leaving `last_event` alone. A picks 404 there costs one `entry/{id}/` call: a team started after the deadline gets `last_event` set to the latest, anything else waits for the hourly pass.
+`--new-leagues` (`new-leagues.yml`, started by the API via `src/util/github.py`) reads each league whose `teams_updated_at` is null and stores only the latest gameweek for its teams with a null `last_event`, leaving `last_event` alone. Then it reads `history/` once for each of the league's teams still missing totals or final points. A picks 404 there costs one `entry/{id}/` call: a team started after the deadline gets `last_event` set to the latest, anything else waits for the hourly pass.
 
 - **The hourly pass skips gameweeks already stored only on a team's first backfill** (`last_event` null), filling in their `captain_changed`. A team whose `last_event` is set back to a number is fetched again, and so is one whose first backfill stopped part-way: one extra picks call, same result.
 - **Take turns with `turn(engine)`** (a transaction-level advisory lock) around every FPL call: the new-league pass holds it for its whole run, the hourly pass per league, team and points fetch. Two passes calling at once would double the pace.

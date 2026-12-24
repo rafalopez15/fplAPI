@@ -7,20 +7,20 @@ It stops tracking leagues nobody has asked about for 14 days, refreshes each tra
 league's teams, then for every team behind the latest gameweek whose deadline has
 passed fetches its transfers once and its picks for each gameweek it's missing,
 backfilling a new team's season from the gameweek it started. Last, for every team
-with a data_checked gameweek whose points aren't stored, it fetches its history once
-and stores the final points. Calls are paced at
-about 5 a second, and the pass stops at a time limit; teams_tracked.last_event lets
-the next run carry on. Each team commits on its own, so a migration waits seconds,
-not the whole pass. FPL being down or updating stops the pass until the next run.
+missing final points or season totals for a data_checked gameweek, it fetches its
+history once and stores both. Calls are paced at about 5 a second, and the pass stops
+at a time limit; teams_tracked.last_event and totals_event let the next run carry on.
+Each team commits on its own, so a migration waits seconds, not the whole pass. FPL
+being down or updating stops the pass until the next run.
 Every run is recorded in sync_runs (kind "team_gameweeks").
 
     python -m src.jobs.gameweek_pass --new-leagues
 
 The new-league pass, started by a league's first activity request, reads the teams of
 each league not read yet and stores each team's latest gameweek, so the league shows
-it within a minute. The hourly pass backfills the rest, skipping gameweeks already
-stored. The two take turns calling FPL, so together they keep the same pace. Its runs
-are recorded with kind "new_leagues".
+it within a minute, then each team's season totals. The hourly pass backfills the
+rest, skipping gameweeks already stored. The two take turns calling FPL, so together
+they keep the same pace. Its runs are recorded with kind "new_leagues".
 """
 
 import logging
@@ -49,8 +49,9 @@ from src.util.fpl_metrics import calls_from
 logger = logging.getLogger(__name__)
 
 PACE = 0.2  # seconds between FPL calls, about 5 a second
-# Enough for 20 new leagues of 50 teams; the hourly pass picks up any left over.
-NEW_LEAGUES_MINUTES = 10
+# Enough for 20 new leagues of 50 teams, at three calls a team; the hourly pass picks
+# up any left over.
+NEW_LEAGUES_MINUTES = 12
 
 
 class TimeUp(Exception):
@@ -200,26 +201,32 @@ def pass_latest(
         team_gameweeks.save(session, manager_id, [row], None)
 
 
-def settle_points(engine: Engine, pacer: Pacer, manager_id: int) -> None:
-    """Store the team's final points for its data_checked gameweeks."""
+def settle_team(engine: Engine, pacer: Pacer, manager_id: int, final: int) -> None:
+    """Store the team's final points for its data_checked gameweeks, and its season
+    totals up to the latest final one."""
     pacer.wait()
     try:
         history = fetch_manager_history(manager_id)
     except FplNotFoundError:
-        # Tried again each run until the league refresh drops the team.
+        # Points are tried again each run until the league refresh drops the team.
+        # Totals count as read, so a team that's gone can't leave a league pending.
         logger.info("Team %s no longer exists; its points weren't stored", manager_id)
-        return
+        history = {}
     with Session(engine) as session, session.begin():
         team_gameweeks.save_points(session, manager_id, history)
+        team_gameweeks.save_totals(session, manager_id, history, final)
 
 
 def settle_all(engine: Engine, pacer: Pacer) -> None:
-    """Store the final points of every team that has some to store."""
+    """Store the final points and totals of every team that has some to store."""
     with Session(engine) as session:
-        unsettled = team_gameweeks.teams_to_settle(session)
+        final = team_gameweeks.latest_final(session)
+        if final is None:
+            return
+        unsettled = team_gameweeks.teams_to_settle(session, final)
     for manager_id in unsettled:
         with turn(engine):
-            settle_points(engine, pacer, manager_id)
+            settle_team(engine, pacer, manager_id, final)
     logger.info("Gameweek pass: points stored for %s team(s)", len(unsettled))
 
 
@@ -300,11 +307,21 @@ def new_leagues(engine: Engine, pacer: Pacer) -> None:
             teams = team_gameweeks.missing_latest(session, league_ids, latest)
         for manager_id in teams:
             pass_latest(engine, pacer, manager_id, latest, types)
+        with Session(engine) as session:
+            final = team_gameweeks.latest_final(session)
+            unsettled = (
+                team_gameweeks.teams_to_settle(session, final, league_ids)
+                if final
+                else []
+            )
+        for manager_id in unsettled:
+            settle_team(engine, pacer, manager_id, final)
         logger.info(
-            "New-league pass: %s league(s), gameweek %s for %s team(s)",
+            "New-league pass: %s league(s), gameweek %s for %s team(s), totals for %s",
             len(league_ids),
             latest,
             len(teams),
+            len(unsettled),
         )
 
 

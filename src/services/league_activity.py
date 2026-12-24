@@ -150,7 +150,7 @@ def purge(session: Session) -> int:
 
 def save_teams(session: Session, league_id: int, standings: LeagueStandingsResponse):
     """Replace the league's teams with its standings' first page and new entries,
-    and store their names. Doesn't commit."""
+    and store their names and the league's own details. Doesn't commit."""
     teams = {row.entry: row.entry_name for row in standings.standings}
     teams.update((row.entry, row.entry_name) for row in standings.new_entries)
     session.execute(
@@ -169,7 +169,11 @@ def save_teams(session: Session, league_id: int, standings: LeagueStandingsRespo
     session.execute(
         update(TrackedLeague)
         .where(TrackedLeague.league_id == league_id)
-        .values(teams_updated_at=func.now())
+        .values(
+            teams_updated_at=func.now(),
+            name=standings.name,
+            start_event=standings.start_event,
+        )
     )
 
 

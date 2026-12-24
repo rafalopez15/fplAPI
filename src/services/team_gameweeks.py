@@ -1,13 +1,15 @@
 """What teams did each gameweek, stored by the gameweek pass: one team_gameweeks row
 per team and gameweek, teams_tracked.last_event to show how far it got, and each
 gameweek's points once they're final. The new-league pass stores a team's latest
-gameweek ahead of last_event, and the hourly pass fills in the ones before it."""
+gameweek ahead of last_event, and the hourly pass fills in the ones before it.
+team_totals holds each team's season total and points for every final gameweek, and
+teams_tracked.totals_event how far its history was read."""
 
 from typing import Optional
-from sqlalchemy import Row, and_, or_, select, update
+from sqlalchemy import Row, and_, func, or_, select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
-from src.db.models import Event, LeagueTeam, TeamGameweek, TrackedTeam
+from src.db.models import Event, LeagueTeam, TeamGameweek, TeamTotal, TrackedTeam
 
 
 def build(
@@ -136,22 +138,38 @@ def save(
         )
 
 
-def teams_to_settle(session: Session) -> list[int]:
-    """Each tracked league's team with a data_checked gameweek whose points aren't
-    stored yet, by team id."""
-    return list(
-        session.scalars(
-            select(TeamGameweek.manager_id)
-            .distinct()
-            .join(Event, Event.id == TeamGameweek.event)
-            .where(
-                Event.data_checked,
-                TeamGameweek.points.is_(None),
-                TeamGameweek.manager_id.in_(select(LeagueTeam.manager_id)),
-            )
-            .order_by(TeamGameweek.manager_id)
-        )
+def latest_final(session: Session) -> Optional[int]:
+    """The latest data_checked gameweek, or None before the first."""
+    return session.scalar(select(func.max(Event.id)).where(Event.data_checked))
+
+
+def teams_to_settle(
+    session: Session, final: int, league_ids: Optional[list[int]] = None
+) -> list[int]:
+    """Each team in these leagues, or in any tracked one, whose history has something
+    to store, by team id: points for a data_checked gameweek, or totals up to the
+    latest final one."""
+    unsettled = (
+        select(TeamGameweek.manager_id)
+        .join(Event, Event.id == TeamGameweek.event)
+        .where(Event.data_checked, TeamGameweek.points.is_(None))
     )
+    query = (
+        select(LeagueTeam.manager_id)
+        .distinct()
+        .join(TrackedTeam, TrackedTeam.manager_id == LeagueTeam.manager_id)
+        .where(
+            or_(
+                LeagueTeam.manager_id.in_(unsettled),
+                TrackedTeam.totals_event.is_(None),
+                TrackedTeam.totals_event < final,
+            )
+        )
+        .order_by(LeagueTeam.manager_id)
+    )
+    if league_ids is not None:
+        query = query.where(LeagueTeam.league_id.in_(league_ids))
+    return list(session.scalars(query))
 
 
 def save_points(session: Session, manager_id: int, history: dict) -> None:
@@ -169,3 +187,36 @@ def save_points(session: Session, manager_id: int, history: dict) -> None:
             )
             .values(points=gameweek["points"])
         )
+
+
+def save_totals(session: Session, manager_id: int, history: dict, final: int) -> None:
+    """Store the team's season totals and points from its history, up to the latest
+    final gameweek, and that they were read. A gameweek before the team was created
+    isn't in the history, so it gets no row. Doesn't commit."""
+    rows = [
+        {
+            "manager_id": manager_id,
+            "event": gameweek["event"],
+            "total": gameweek["total_points"],
+            "points": gameweek["points"],
+        }
+        for gameweek in history.get("current") or []
+        if gameweek["event"] <= final
+    ]
+    if rows:
+        statement = insert(TeamTotal)
+        new = statement.excluded
+        session.execute(
+            statement.on_conflict_do_update(
+                index_elements=[TeamTotal.manager_id, TeamTotal.event],
+                set_={"total": new.total, "points": new.points},
+                # Most never change; don't rewrite them every gameweek.
+                where=or_(TeamTotal.total != new.total, TeamTotal.points != new.points),
+            ),
+            rows,
+        )
+    session.execute(
+        update(TrackedTeam)
+        .where(TrackedTeam.manager_id == manager_id)
+        .values(totals_event=final)
+    )
