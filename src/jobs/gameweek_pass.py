@@ -87,17 +87,27 @@ def turn(engine: Engine):
         yield
 
 
+def stop_tracking(engine: Engine, league_id: int) -> None:
+    with Session(engine) as session, session.begin():
+        session.execute(
+            delete(TrackedLeague).where(TrackedLeague.league_id == league_id)
+        )
+
+
 def refresh_league(engine: Engine, pacer: Pacer, league_id: int) -> None:
-    """Store the league's current teams. A league FPL no longer has is dropped."""
+    """Store the league's current teams. A league FPL no longer has, or that has
+    outgrown one page, is dropped."""
     pacer.wait()
     try:
         standings = leagues.get_standings(league_id)
     except FplNotFoundError:
         logger.info("League %s no longer exists; stopped tracking it", league_id)
-        with Session(engine) as session, session.begin():
-            session.execute(
-                delete(TrackedLeague).where(TrackedLeague.league_id == league_id)
-            )
+        stop_tracking(engine, league_id)
+        return
+    if league_activity.too_big(standings):
+        # Its next request checks its size again and gets the 422.
+        logger.info("League %s is too big now; stopped tracking it", league_id)
+        stop_tracking(engine, league_id)
         return
     with Session(engine) as session, session.begin():
         league_activity.save_teams(session, league_id, standings)

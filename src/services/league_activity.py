@@ -96,6 +96,11 @@ def check_limits(session: Session) -> None:
         raise TooManyLeaguesError
 
 
+def too_big(standings: LeagueStandingsResponse) -> bool:
+    """Whether the league has more than one page of teams."""
+    return standings.has_next or standings.new_entries_has_next
+
+
 def track(session: Session, league_id: int) -> None:
     """Mark the league as requested now, tracking it if it isn't yet. Commits.
 
@@ -110,7 +115,7 @@ def track(session: Session, league_id: int) -> None:
         # Don't hold a pooler connection while FPL answers.
         session.commit()
         standings = leagues.get_standings(league_id)
-        if standings.has_next or standings.new_entries_has_next:
+        if too_big(standings):
             raise LeagueTooBigError
     session.execute(
         insert(TrackedLeague)
