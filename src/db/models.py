@@ -400,14 +400,15 @@ class TeamGameweek(Base):
 
 
 class TeamTotal(Base):
-    """A team's season total after a final gameweek, hits taken off. A team has no
-    row for a gameweek before it was created."""
+    """A team's season total after a final gameweek, hits taken off, and its points in
+    it, before any hit. A team has no row for a gameweek before it was created."""
 
     __tablename__ = "team_totals"
 
     manager_id: Mapped[int] = mapped_column(primary_key=True, autoincrement=False)
     event: Mapped[int] = mapped_column(primary_key=True, autoincrement=False)
     total: Mapped[int]
+    points: Mapped[int]
 
 
 class Note(Base):
