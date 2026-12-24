@@ -48,19 +48,23 @@ jobs:
         if ! health=$(curl --silent --show-error --fail --retry 3 --retry-delay 5 \
             --retry-all-errors --max-time 20 "$HEALTHCHECK_URL"); then
           problem="/healthcheck didn't answer, so the API itself may be down."
+          see='"First check"'
         else
           database=$(jq -r '.database' <<< "$health" 2> /dev/null || echo unreadable)
           last_sync=$(jq -r '.last_sync // empty' <<< "$health" 2> /dev/null || true)
           if [ "$database" != ok ]; then
             problem="/healthcheck reports the database as \`$database\`."
+            see='"Database unreachable"'
           elif [ -z "$last_sync" ]; then
             problem="/healthcheck reports no successful sync."
+            see='"Sync failed" and "Sync not running at all"'
           else
             age=$(hours_since "$last_sync")
             echo "Last sync $last_sync, $age hours ago (limit $MAX_AGE_HOURS)"
             if python3 -c 'import sys; sys.exit(float(sys.argv[1]) <= float(sys.argv[2]))' \
                 "$age" "$MAX_AGE_HOURS"; then
               problem="The last successful sync was $age hours ago ($last_sync); the limit is $MAX_AGE_HOURS."
+              see='"Sync failed" and "Sync not running at all"'
             fi
           fi
         fi
@@ -71,7 +75,7 @@ jobs:
 
         if [ -n "$problem" ]; then
           echo "Stale: $problem"
-          body="$problem See the Runbook's \"Production sync is stale\" section. Checked by $RUN_URL"
+          body="$problem See $see in the Runbook. Checked by $RUN_URL"
           if [ -z "$issue" ]; then
             gh issue create --title "$TITLE" --body "$body"
             exit 0
