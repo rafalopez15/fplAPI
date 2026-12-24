@@ -39,6 +39,7 @@ PRIVILEGES = {
     "leagues_tracked": {"SELECT", "INSERT", "UPDATE"},
     "league_teams": {"SELECT"},
     "team_gameweeks": {"SELECT"},
+    "team_totals": {"SELECT"},
 }
 
 NOTE = {

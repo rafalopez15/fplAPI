@@ -342,6 +342,9 @@ class TrackedTeam(Base):
     name: Mapped[Optional[str]]
     updated_at: Mapped[datetime] = mapped_column(server_default=func.now())
     last_event: Mapped[Optional[int]]
+    # The latest final gameweek whose team_totals were read; null until they have been.
+    # Deferred until production has the column, so no query reads it before then.
+    totals_event: Mapped[Optional[int]] = mapped_column(deferred=True)
 
 
 class TrackedLeague(Base):
@@ -355,6 +358,9 @@ class TrackedLeague(Base):
     last_requested_at: Mapped[datetime] = mapped_column(server_default=func.now())
     # When the pass last read the league's teams; null until it has.
     teams_updated_at: Mapped[Optional[datetime]]
+    # From FPL's standings, for past tables. Deferred until production has them.
+    name: Mapped[Optional[str]] = mapped_column(deferred=True)
+    start_event: Mapped[Optional[int]] = mapped_column(deferred=True)
 
 
 class LeagueTeam(Base):
@@ -391,6 +397,18 @@ class TeamGameweek(Base):
     vice_captain: Mapped[Optional[int]]
     captain_changed: Mapped[Optional[bool]]
     points: Mapped[Optional[int]]
+
+
+class TeamTotal(Base):
+    """A team's season total after a final gameweek, hits taken off, and its points in
+    it, before any hit. A team has no row for a gameweek before it was created."""
+
+    __tablename__ = "team_totals"
+
+    manager_id: Mapped[int] = mapped_column(primary_key=True, autoincrement=False)
+    event: Mapped[int] = mapped_column(primary_key=True, autoincrement=False)
+    total: Mapped[int]
+    points: Mapped[int]
 
 
 class Note(Base):
