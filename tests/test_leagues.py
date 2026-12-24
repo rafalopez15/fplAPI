@@ -36,7 +36,7 @@ def fetch(monkeypatch):
 def test_get_standings_service(fetch):
     result = leagues.get_standings(5508, 2)
     assert isinstance(result, LeagueStandingsResponse)
-    assert (result.id, result.name) == (5508, "FPLDev")
+    assert (result.id, result.name, result.start_event) == (5508, "FPLDev", 1)
     fetch.assert_called_once_with(5508, 2)
 
 

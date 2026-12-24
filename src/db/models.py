@@ -343,8 +343,7 @@ class TrackedTeam(Base):
     updated_at: Mapped[datetime] = mapped_column(server_default=func.now())
     last_event: Mapped[Optional[int]]
     # The latest final gameweek whose team_totals were read; null until they have been.
-    # Deferred until production has the column, so no query reads it before then.
-    totals_event: Mapped[Optional[int]] = mapped_column(deferred=True)
+    totals_event: Mapped[Optional[int]]
 
 
 class TrackedLeague(Base):
@@ -358,9 +357,9 @@ class TrackedLeague(Base):
     last_requested_at: Mapped[datetime] = mapped_column(server_default=func.now())
     # When the pass last read the league's teams; null until it has.
     teams_updated_at: Mapped[Optional[datetime]]
-    # From FPL's standings, for past tables. Deferred until production has them.
-    name: Mapped[Optional[str]] = mapped_column(deferred=True)
-    start_event: Mapped[Optional[int]] = mapped_column(deferred=True)
+    # From FPL's standings, for past tables; null until the pass has read them.
+    name: Mapped[Optional[str]]
+    start_event: Mapped[Optional[int]]
 
 
 class LeagueTeam(Base):

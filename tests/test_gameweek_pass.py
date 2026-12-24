@@ -6,7 +6,7 @@ import logging
 from datetime import datetime, timedelta, timezone
 
 import pytest
-from sqlalchemy import func, select, text, update
+from sqlalchemy import delete, func, select, text, update
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session
 from src.db.models import (
@@ -18,6 +18,7 @@ from src.db.models import (
     SyncRun,
     Team,
     TeamGameweek,
+    TeamTotal,
     TrackedLeague,
     TrackedTeam,
 )
@@ -187,11 +188,14 @@ class Fpl:
 
     def team_history(self, manager_id):
         self._call(("history", manager_id))
+        current, total = [], 0
+        for e in range(self.started.get(manager_id, 1), 4):
+            score = self.points.get((manager_id, e), 40 + e)
+            team = self.picks.get((manager_id, e)) or picks(e)
+            total += score - team["entry_history"]["event_transfers_cost"]
+            current.append({"event": e, "points": score, "total_points": total})
         return {
-            "current": [
-                {"event": e, "points": self.points.get((manager_id, e), 40 + e)}
-                for e in (1, 2, 3)
-            ],
+            "current": current,
             "past": [],
             "chips": [],
         }
@@ -238,6 +242,24 @@ def stored(engine):
             (row.manager_id, row.event): row
             for row in session.scalars(select(TeamGameweek))
         }
+
+
+def totals(engine):
+    """{(manager_id, event): total} for every team_totals row."""
+    with Session(engine) as session:
+        return {
+            (row.manager_id, row.event): row.total
+            for row in session.scalars(select(TeamTotal))
+        }
+
+
+def totals_events(engine):
+    with Session(engine) as session:
+        return dict(
+            session.execute(
+                select(TrackedTeam.manager_id, TrackedTeam.totals_event)
+            ).all()
+        )
 
 
 def last_events(engine):
@@ -451,6 +473,112 @@ def test_fpl_down_while_storing_points_keeps_the_teams_done(engine, fpl):
     assert last_events(engine) == {TEAM_A: 3, TEAM_B: 3}
 
 
+# --- season totals ---------------------------------------------------------------
+
+
+def test_totals_are_stored_for_final_gameweeks_with_the_hits_off(engine, fpl):
+    check(engine, 1, 2)
+    fpl.picks[(TEAM_A, 2)] = picks(2, cost=4)
+    track(engine)
+
+    job.run_pass(engine)
+
+    # Gameweek 3 isn't final, so its total can still change.
+    assert totals(engine) == {
+        (TEAM_A, 1): 41,
+        (TEAM_A, 2): 79,
+        (TEAM_B, 1): 41,
+        (TEAM_B, 2): 83,
+    }
+    assert totals_events(engine) == {TEAM_A: 2, TEAM_B: 2}
+
+
+def test_totals_keep_the_points_before_the_hit(engine, fpl):
+    check(engine, 1, 2)
+    fpl.picks[(TEAM_A, 2)] = picks(2, cost=4)
+    track(engine)
+
+    job.run_pass(engine)
+
+    with Session(engine) as session:
+        assert session.get(TeamTotal, (TEAM_A, 2)).points == 42
+        assert session.get(TeamTotal, (TEAM_A, 2)).total == 79
+
+
+def test_a_league_tracked_before_totals_existed_is_filled_in(engine, fpl):
+    check(engine, 1, 2, 3)
+    track(engine)
+    job.run_pass(engine)
+    with Session(engine) as session, session.begin():
+        session.execute(delete(TeamTotal))
+        session.execute(update(TrackedTeam).values(totals_event=None))
+    fpl.calls.clear()
+
+    job.run_pass(engine)
+
+    assert fpl.calls == [
+        ("standings", LEAGUE),
+        ("history", TEAM_B),
+        ("history", TEAM_A),
+    ]
+    assert len(totals(engine)) == 6
+
+
+def test_a_later_run_adds_new_totals_and_corrects_old_ones(engine, fpl):
+    check(engine, 1, 2)
+    track(engine)
+    job.run_pass(engine)
+
+    fpl.points[(TEAM_A, 2)] = 50
+    check(engine, 3)
+    job.run_pass(engine)
+
+    stored_totals = totals(engine)
+    assert [stored_totals[(TEAM_A, e)] for e in (1, 2, 3)] == [41, 91, 134]
+    assert totals_events(engine) == {TEAM_A: 3, TEAM_B: 3}
+
+
+def test_a_team_created_later_has_no_earlier_totals_but_counts_as_read(engine, fpl):
+    check(engine, 1, 2)
+    fpl.started[TEAM_A] = 3
+    track(engine)
+
+    job.run_pass(engine)
+
+    assert sorted(totals(engine)) == [(TEAM_B, 1), (TEAM_B, 2)]
+    assert totals_events(engine) == {TEAM_A: 2, TEAM_B: 2}
+
+
+def test_a_history_404_counts_as_read(engine, fpl):
+    check(engine, 1)
+    fpl.errors[("history", TEAM_A)] = FplNotFoundError("history")
+    track(engine)
+
+    job.run_pass(engine)
+
+    assert list(totals(engine)) == [(TEAM_B, 1)]
+    assert totals_events(engine) == {TEAM_A: 1, TEAM_B: 1}
+
+
+def test_fpl_down_leaves_the_totals_unread(engine, fpl):
+    check(engine, 1)
+    fpl.errors[("history", TEAM_A)] = FplUnavailableError("503 Service Unavailable")
+    track(engine)
+
+    job.run_pass(engine)
+
+    assert totals_events(engine) == {TEAM_A: None, TEAM_B: 1}
+
+
+def test_the_leagues_name_and_start_are_stored(engine, fpl):
+    fpl.standings[LEAGUE]["league"]["start_event"] = 2
+    track(engine)
+    job.run_pass(engine)
+    with Session(engine) as session:
+        league = session.get(TrackedLeague, LEAGUE)
+        assert (league.name, league.start_event) == ("FPLDev", 2)
+
+
 # --- gameweeks a team doesn't have -----------------------------------------------
 
 
@@ -652,6 +780,31 @@ def test_a_new_league_gets_its_latest_gameweek_first(engine, fpl):
     # Left for the hourly pass to bring up to the latest gameweek.
     assert last_events(engine) == {TEAM_A: None, TEAM_B: None}
     assert runs(engine) == [("new_leagues", "succeeded", None)]
+
+
+def test_a_new_league_gets_its_totals_after_its_latest_gameweek(engine, fpl):
+    check(engine, 1, 2)
+    track(engine)
+
+    assert job.run_new_leagues(engine) is True
+
+    assert fpl.calls[-2:] == [("history", TEAM_B), ("history", TEAM_A)]
+    assert len(totals(engine)) == 4
+    assert totals_events(engine) == {TEAM_A: 2, TEAM_B: 2}
+
+
+def test_the_new_league_pass_leaves_other_leagues_totals(engine, fpl):
+    track(engine)
+    job.run_pass(engine)
+    check(engine, 1)
+    fpl.standings[99] = make_fpl_league_standings(
+        results=[make_fpl_standing(TEAM_B, "Solio Moose", 1)]
+    )
+    track(engine, league_id=99)
+
+    job.run_new_leagues(engine)
+
+    assert totals_events(engine) == {TEAM_A: None, TEAM_B: 1}
 
 
 def test_the_hourly_pass_backfills_the_rest_without_fetching_it_again(engine, fpl):
