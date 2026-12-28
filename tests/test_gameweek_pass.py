@@ -193,12 +193,11 @@ class Fpl:
             score = self.points.get((manager_id, e), 40 + e)
             team = self.picks.get((manager_id, e)) or picks(e)
             total += score - team["entry_history"]["event_transfers_cost"]
-            current.append({"event": e, "points": score, "total_points": total})
-        return {
-            "current": current,
-            "past": [],
-            "chips": [],
-        }
+            current.append(
+                team["entry_history"]
+                | {"event": e, "points": score, "total_points": total}
+            )
+        return {"current": current, "past": [], "chips": []}
 
 
 @pytest.fixture
@@ -503,6 +502,25 @@ def test_totals_keep_the_points_before_the_hit(engine, fpl):
     with Session(engine) as session:
         assert session.get(TeamTotal, (TEAM_A, 2)).points == 42
         assert session.get(TeamTotal, (TEAM_A, 2)).total == 79
+
+
+def test_missing_transfers_are_filled_in_once_as_a_season_total(engine, fpl):
+    check(engine, 1, 2)
+    track(engine)
+    job.run_pass(engine)
+    with Session(engine) as session, session.begin():
+        session.execute(update(TeamTotal).values(transfers=None))
+    fpl.calls.clear()
+
+    job.run_pass(engine)
+    job.run_pass(engine)
+
+    league = ("standings", LEAGUE)
+    assert fpl.calls == [league, ("history", TEAM_B), ("history", TEAM_A), league]
+    with Session(engine) as session:
+        # The fake history has 3 transfers every gameweek.
+        assert session.get(TeamTotal, (TEAM_A, 1)).transfers == 3
+        assert session.get(TeamTotal, (TEAM_A, 2)).transfers == 6
 
 
 def test_a_league_tracked_before_totals_existed_is_filled_in(engine, fpl):

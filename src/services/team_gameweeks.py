@@ -2,8 +2,8 @@
 per team and gameweek, teams_tracked.last_event to show how far it got, and each
 gameweek's points once they're final. The new-league pass stores a team's latest
 gameweek ahead of last_event, and the hourly pass fills in the ones before it.
-team_totals holds each team's season total and points for every final gameweek, and
-teams_tracked.totals_event how far its history was read."""
+team_totals holds each team's season total, points and season transfers for every final
+gameweek, and teams_tracked.totals_event how far its history was read."""
 
 from typing import Optional
 from sqlalchemy import Row, and_, func, or_, select, update
@@ -147,12 +147,15 @@ def teams_to_settle(
     session: Session, final: int, league_ids: Optional[list[int]] = None
 ) -> list[int]:
     """Each team in these leagues, or in any tracked one, whose history has something
-    to store, by team id: points for a data_checked gameweek, or totals up to the
-    latest final one."""
+    to store, by team id: points for a data_checked gameweek, totals up to the latest
+    final one, or transfers for totals stored without them."""
     unsettled = (
         select(TeamGameweek.manager_id)
         .join(Event, Event.id == TeamGameweek.event)
         .where(Event.data_checked, TeamGameweek.points.is_(None))
+    )
+    without_transfers = select(TeamTotal.manager_id).where(
+        TeamTotal.transfers.is_(None)
     )
     query = (
         select(LeagueTeam.manager_id)
@@ -161,6 +164,7 @@ def teams_to_settle(
         .where(
             or_(
                 LeagueTeam.manager_id.in_(unsettled),
+                LeagueTeam.manager_id.in_(without_transfers),
                 TrackedTeam.totals_event.is_(None),
                 TrackedTeam.totals_event < final,
             )
@@ -190,28 +194,40 @@ def save_points(session: Session, manager_id: int, history: dict) -> None:
 
 
 def save_totals(session: Session, manager_id: int, history: dict, final: int) -> None:
-    """Store the team's season totals and points from its history, up to the latest
-    final gameweek, and that they were read. A gameweek before the team was created
-    isn't in the history, so it gets no row. Doesn't commit."""
-    rows = [
-        {
-            "manager_id": manager_id,
-            "event": gameweek["event"],
-            "total": gameweek["total_points"],
-            "points": gameweek["points"],
-        }
-        for gameweek in history.get("current") or []
-        if gameweek["event"] <= final
-    ]
+    """Store the team's season totals, points and season transfers from its history, up
+    to the latest final gameweek, and that they were read. A gameweek before the team
+    was created isn't in the history, so it gets no row. Doesn't commit."""
+    rows, transfers = [], 0
+    for gameweek in history.get("current") or []:
+        if gameweek["event"] > final:
+            continue
+        transfers += gameweek["event_transfers"]
+        rows.append(
+            {
+                "manager_id": manager_id,
+                "event": gameweek["event"],
+                "total": gameweek["total_points"],
+                "points": gameweek["points"],
+                "transfers": transfers,
+            }
+        )
     if rows:
         statement = insert(TeamTotal)
         new = statement.excluded
         session.execute(
             statement.on_conflict_do_update(
                 index_elements=[TeamTotal.manager_id, TeamTotal.event],
-                set_={"total": new.total, "points": new.points},
+                set_={
+                    "total": new.total,
+                    "points": new.points,
+                    "transfers": new.transfers,
+                },
                 # Most never change; don't rewrite them every gameweek.
-                where=or_(TeamTotal.total != new.total, TeamTotal.points != new.points),
+                where=or_(
+                    TeamTotal.total != new.total,
+                    TeamTotal.points != new.points,
+                    TeamTotal.transfers.is_distinct_from(new.transfers),
+                ),
             ),
             rows,
         )
