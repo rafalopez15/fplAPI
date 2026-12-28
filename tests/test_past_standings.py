@@ -41,9 +41,11 @@ def api(client, seeded_session):
     return client
 
 
-def track(session, teams, start_event=1, totals_event=8):
+def track(session, teams, start_event=1, totals_event=8, transfers=None):
     """A tracked league with these {manager_id: {event: total}} teams, each scoring
-    50 + the gameweek's number."""
+    50 + the gameweek's number. transfers is {(manager_id, event): season transfers},
+    0 unless given."""
+    transfers = transfers or {}
     session.add(
         TrackedLeague(
             league_id=5508,
@@ -60,7 +62,13 @@ def track(session, teams, start_event=1, totals_event=8):
         )
         session.add(LeagueTeam(league_id=5508, manager_id=team))
         session.add_all(
-            TeamTotal(manager_id=team, event=e, total=t, points=50 + e)
+            TeamTotal(
+                manager_id=team,
+                event=e,
+                total=t,
+                points=50 + e,
+                transfers=transfers.get((team, e), 0),
+            )
             for e, t in totals.items()
         )
     session.flush()
@@ -118,9 +126,44 @@ def test_the_table_after_a_past_gameweek(api, fetch, seeded_session):
     fetch.assert_not_called()
 
 
-def test_ties_share_a_rank(api, seeded_session):
-    track(seeded_session, {3: {8: 50}, 2: {8: 50}, 1: {8: 40}, 4: {8: 60}})
+def test_teams_level_on_points_and_transfers_share_a_rank(api, seeded_session):
+    track(
+        seeded_session,
+        {3: {8: 50}, 2: {8: 50}, 1: {8: 40}, 4: {8: 60}},
+        transfers={(2, 8): 14, (3, 8): 14, (4, 8): 30},
+    )
     assert [row[:2] for row in table(api.get(PATH))] == [(4, 1), (2, 2), (3, 2), (1, 4)]
+
+
+def test_fewest_transfers_splits_teams_level_on_points(api, seeded_session):
+    track(
+        seeded_session,
+        {1: {7: 30, 8: 50}, 2: {7: 30, 8: 50}},
+        transfers={(1, 7): 3, (2, 7): 4, (1, 8): 6, (2, 8): 5},
+    )
+    assert table(api.get(PATH)) == [(2, 1, 2, 50), (1, 2, 1, 50)]
+
+
+def test_a_late_starting_league_counts_transfers_from_its_start(api, seeded_session):
+    # Team 1 made more over the season, but fewer since the league started.
+    track(
+        seeded_session,
+        {1: {7: 100, 8: 150}, 2: {7: 100, 8: 150}},
+        start_event=8,
+        transfers={(1, 7): 10, (1, 8): 11, (2, 7): 2, (2, 8): 5},
+    )
+    assert table(api.get(PATH)) == [(1, 1, None, 50), (2, 2, None, 50)]
+
+
+def test_pending_until_transfers_are_stored(api, seeded_session):
+    track(seeded_session, {1: {8: 20}, 2: {8: 30}})
+    seeded_session.execute(
+        update(TeamTotal).where(TeamTotal.manager_id == 2).values(transfers=None)
+    )
+    response = api.get(PATH)
+    assert table(response) == []
+    assert response.json()["pending"] is True
+    assert response.headers["cache-control"] == "s-maxage=10"
 
 
 def test_a_team_created_later_is_last_with_no_total(api, seeded_session):
@@ -210,7 +253,7 @@ def test_complete_if_the_league_is_dropped_before_its_totals_are_read(
     api, seeded_session, monkeypatch, call
 ):
     track(seeded_session, {1: {7: 10, 8: 20}, 2: {7: 5, 8: 30}})
-    league_totals, calls = past_standings.league_totals, []
+    league_scores, calls = past_standings.league_scores, []
 
     def drop_then_read(session, *args):
         calls.append(args)
@@ -218,9 +261,9 @@ def test_complete_if_the_league_is_dropped_before_its_totals_are_read(
             session.execute(
                 delete(TrackedLeague).where(TrackedLeague.league_id == 5508)
             )
-        return league_totals(session, *args)
+        return league_scores(session, *args)
 
-    monkeypatch.setattr(past_standings, "league_totals", drop_then_read)
+    monkeypatch.setattr(past_standings, "league_scores", drop_then_read)
     assert table(api.get(PATH)) == [(2, 1, 2, 30), (1, 2, 1, 20)]
 
 
