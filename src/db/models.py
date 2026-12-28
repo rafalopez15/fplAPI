@@ -408,6 +408,8 @@ class TeamTotal(Base):
     event: Mapped[int] = mapped_column(primary_key=True, autoincrement=False)
     total: Mapped[int]
     points: Mapped[int]
+    # Season transfers so far, which split ties. Null until the history is read again.
+    transfers: Mapped[Optional[int]] = mapped_column(deferred=True)
 
 
 class Note(Base):
