@@ -35,23 +35,23 @@ def league_scores(
             TeamTotal.manager_id,
             TeamTotal.event,
             TeamTotal.total,
+            TeamTotal.points,
             TeamTotal.transfers,
         ).where(
-            TeamTotal.manager_id.in_(teams), TeamTotal.event.in_([event, start - 1])
+            TeamTotal.manager_id.in_(teams),
+            TeamTotal.event.in_([event, start, start - 1]),
         )
     ).all()
-    # A team created after that gameweek has nothing to take off.
-    earlier = {
-        row.manager_id: Score(row.total, row.transfers)
-        for row in rows
-        if row.event == start - 1
-    }
+    # A team created after these gameweeks has nothing to take off. FPL doesn't count
+    # a hit in the start gameweek, so points come from it and not the one before.
+    points = {r.manager_id: r.total - r.points for r in rows if r.event == start}
+    transfers = {r.manager_id: r.transfers for r in rows if r.event == start - 1}
     scores = {}
     for row in rows:
         if row.event == event:
-            before = earlier.get(row.manager_id, Score(0, 0))
             scores[row.manager_id] = Score(
-                row.total - before.total, row.transfers - before.transfers
+                row.total - points.get(row.manager_id, 0),
+                row.transfers - transfers.get(row.manager_id, 0),
             )
     return scores
 
