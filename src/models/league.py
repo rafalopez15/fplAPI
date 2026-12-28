@@ -7,7 +7,7 @@ comes back as null instead of failing the request.
 
 from datetime import datetime
 from typing import List, Optional
-from pydantic import BaseModel, Field
+from pydantic import BaseModel
 
 
 class Standing(BaseModel):
@@ -41,8 +41,21 @@ class LeagueStandingsResponse(BaseModel):
     standings: List[Standing] = []
     new_entries: List[NewEntry] = []
     new_entries_has_next: bool = False
-    # The gameweek the league counts points from. For the gameweek pass only.
-    start_event: Optional[int] = Field(default=None, exclude=True)
+    start_event: Optional[int] = None  # the gameweek the league counts points from
+
+
+class PastStandingsResponse(LeagueStandingsResponse):
+    """A league's table as it stood after an earlier gameweek, for the teams in it
+    today. All on one page, without last_updated or new entries.
+
+    pending is true, with no standings, until the gameweek pass has read every team's
+    totals. A team created after the gameweek has a null total, rank and event_total.
+    """
+
+    name: Optional[str] = None  # null until the pass has read the league
+    page: int = 1
+    event: int
+    pending: bool = False
 
 
 class ActivityTransfer(BaseModel):

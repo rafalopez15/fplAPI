@@ -79,6 +79,7 @@ def test_get_league(api, fetch):
         ],
         "new_entries": [],
         "new_entries_has_next": False,
+        "start_event": 1,
     }
     fetch.assert_called_once_with(5508, 1)
 

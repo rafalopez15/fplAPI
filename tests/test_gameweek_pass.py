@@ -745,6 +745,23 @@ def test_a_league_fpl_no_longer_has_stops_being_tracked(engine):
         assert not session.scalars(select(TrackedLeague)).all()
 
 
+@pytest.mark.parametrize("page", ["standings", "new_entries"])
+def test_a_league_that_outgrows_one_page_stops_being_tracked(engine, fpl, caplog, page):
+    track(engine)
+    job.run_pass(engine)
+    fpl.standings[LEAGUE][page]["has_next"] = True
+
+    with caplog.at_level(logging.INFO):
+        assert job.run_pass(engine) is True
+
+    with Session(engine) as session:
+        assert not session.scalars(select(TrackedLeague)).all()
+        assert not session.scalars(select(LeagueTeam)).all()
+    # What was stored stays.
+    assert len(stored(engine)) == 6
+    assert f"League {LEAGUE} is too big now; stopped tracking it" in caplog.text
+
+
 def test_a_team_that_left_the_league_is_no_longer_passed(engine, fpl):
     track(engine)
     job.run_pass(engine, minutes=1 / 60)  # only the standings
