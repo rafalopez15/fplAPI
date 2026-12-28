@@ -7,9 +7,10 @@ It stops tracking leagues nobody has asked about for 14 days, refreshes each tra
 league's teams, then for every team behind the latest gameweek whose deadline has
 passed fetches its transfers once and its picks for each gameweek it's missing,
 backfilling a new team's season from the gameweek it started. Last, for every team
-missing final points or season totals for a data_checked gameweek, it fetches its
-history once and stores both. Calls are paced at about 5 a second, and the pass stops
-at a time limit; teams_tracked.last_event and totals_event let the next run carry on.
+missing final points, season totals or transfers for a data_checked gameweek, it
+fetches its history once and stores them all. Calls are paced at about 5 a second, and
+the pass stops at a time limit; teams_tracked.last_event and totals_event let the next
+run carry on.
 Each team commits on its own, so a migration waits seconds, not the whole pass. FPL
 being down or updating stops the pass until the next run.
 Every run is recorded in sync_runs (kind "team_gameweeks").
@@ -213,7 +214,7 @@ def pass_latest(
 
 def settle_team(engine: Engine, pacer: Pacer, manager_id: int, final: int) -> None:
     """Store the team's final points for its data_checked gameweeks, and its season
-    totals up to the latest final one."""
+    totals and transfers up to the latest final one."""
     pacer.wait()
     try:
         history = fetch_manager_history(manager_id)
