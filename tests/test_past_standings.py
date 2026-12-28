@@ -17,7 +17,7 @@ from src.db.models import (
     TrackedTeam,
 )
 from src.jobs.sync_bootstrap import to_row
-from src.services import league_activity
+from src.services import league_activity, past_standings
 from src.util import fpl_client
 from src.util.fpl_client import FplNotFoundError, FplUnavailableError
 from tests.conftest import make_event, make_fpl_league_standings
@@ -203,6 +203,25 @@ def test_pending_if_the_league_is_dropped_mid_request(
     assert table(response) == []
     assert response.json()["pending"] is True
     assert response.headers["cache-control"] == "s-maxage=10"
+
+
+@pytest.mark.parametrize("call", [1, 2])
+def test_complete_if_the_league_is_dropped_before_its_totals_are_read(
+    api, seeded_session, monkeypatch, call
+):
+    track(seeded_session, {1: {7: 10, 8: 20}, 2: {7: 5, 8: 30}})
+    league_totals, calls = past_standings.league_totals, []
+
+    def drop_then_read(session, *args):
+        calls.append(args)
+        if len(calls) == call:
+            session.execute(
+                delete(TrackedLeague).where(TrackedLeague.league_id == 5508)
+            )
+        return league_totals(session, *args)
+
+    monkeypatch.setattr(past_standings, "league_totals", drop_then_read)
+    assert table(api.get(PATH)) == [(2, 1, 2, 30), (1, 2, 1, 20)]
 
 
 def test_a_request_keeps_the_league_tracked(api, seeded_session):

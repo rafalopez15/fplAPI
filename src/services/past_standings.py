@@ -14,17 +14,15 @@ def ranks(totals: dict[int, int]) -> dict[int, int]:
 
 
 def league_totals(
-    session: Session, league_id: int, event: int, start: int
+    session: Session, teams: list[int], event: int, start: int
 ) -> dict[int, int]:
     """{manager_id: points since the league's start gameweek} after this gameweek,
-    for each of its teams with a total then. Empty before the start."""
+    for each of these teams with a total then. Empty before the start."""
     if event < start:
         return {}
     rows = session.execute(
-        select(TeamTotal.manager_id, TeamTotal.event, TeamTotal.total)
-        .join(LeagueTeam, LeagueTeam.manager_id == TeamTotal.manager_id)
-        .where(
-            LeagueTeam.league_id == league_id, TeamTotal.event.in_([event, start - 1])
+        select(TeamTotal.manager_id, TeamTotal.event, TeamTotal.total).where(
+            TeamTotal.manager_id.in_(teams), TeamTotal.event.in_([event, start - 1])
         )
     ).all()
     # A team created after that gameweek has nothing to take off.
@@ -78,8 +76,10 @@ def get_past_standings(
     ):
         past.pending = True
         return past
-    now = league_totals(session, league_id, event, start)
-    before = league_totals(session, league_id, event - 1, start)
+    # Not read from the league again, which could be dropped by now.
+    ids = [team.manager_id for team in teams]
+    now = league_totals(session, ids, event, start)
+    before = league_totals(session, ids, event - 1, start)
     rank, last_rank = ranks(now), ranks(before)
     past.standings = [
         Standing(
