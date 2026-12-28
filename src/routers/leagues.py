@@ -106,6 +106,7 @@ def get_league_activity(
             },
         ) from exc
     activity = league_activity.get_activity(session, league_id, gameweek)
+    activity.new = activity.pending and league_activity.is_new(session, league_id)
     standings_event = league_activity.standings_gameweek(session, activity)
     if standings_event is not None:
         # Don't hold a pooler connection while FPL answers.
@@ -123,9 +124,8 @@ def get_league_activity(
             response.headers["Cache-Control"] = STALE_CACHE
     # Without fresh standings, keep the short cache so live points come back soon.
     if response.headers.get("Cache-Control") != STALE_CACHE:
-        filling = activity.pending and league_activity.is_new(session, league_id)
         response.headers["Cache-Control"] = (
-            NEW_LEAGUE_CACHE if filling else ACTIVITY_CACHE
+            NEW_LEAGUE_CACHE if activity.new else ACTIVITY_CACHE
         )
     return activity
 

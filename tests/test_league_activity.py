@@ -107,6 +107,7 @@ def test_a_new_league_is_tracked_and_pending(api, fetch, seeded_session):
         "league_id": 5508,
         "event": 9,
         "pending": True,
+        "new": True,
         "teams": [],
     }
     assert response.headers["cache-control"] == "s-maxage=10"
@@ -244,6 +245,7 @@ def test_a_tracked_league_is_read_without_calling_fpl(api, fetch, seeded_session
         "league_id": 5508,
         "event": 9,
         "pending": False,
+        "new": False,
         "teams": [
             {
                 "entry": TEAM_B,
@@ -280,19 +282,19 @@ def test_a_tracked_league_is_read_without_calling_fpl(api, fetch, seeded_session
 
 # The new-league pass takes a minute or so; a league pending for longer is waiting
 # for the hourly pass.
-PENDING_CACHES = pytest.mark.parametrize(
-    "created_ago, cache",
-    [
-        (timedelta(minutes=4), "s-maxage=10"),
-        (timedelta(minutes=6), "s-maxage=300"),
-    ],
+PENDING_AGES = pytest.mark.parametrize(
+    "created_ago, new", [(timedelta(minutes=4), True), (timedelta(minutes=6), False)]
 )
 
 
+def pending_cache(new):
+    return "s-maxage=10" if new else "s-maxage=300"
+
+
 @pytest.mark.usefixtures("fetch")
-@PENDING_CACHES
+@PENDING_AGES
 def test_pending_while_a_team_is_behind_with_the_rest_listed(
-    api, seeded_session, created_ago, cache
+    api, seeded_session, created_ago, new
 ):
     track(
         seeded_session,
@@ -305,9 +307,9 @@ def test_pending_while_a_team_is_behind_with_the_rest_listed(
     response = api.get(PATH)
     body = response.json()
 
-    assert body["pending"] is True
+    assert (body["pending"], body["new"]) == (True, new)
     assert [team["entry"] for team in body["teams"]] == [TEAM_A]
-    assert response.headers["cache-control"] == cache
+    assert response.headers["cache-control"] == pending_cache(new)
 
 
 def test_fpl_down_keeps_the_stale_cache_for_a_new_league(api, fetch, seeded_session):
@@ -321,7 +323,8 @@ def test_fpl_down_keeps_the_stale_cache_for_a_new_league(api, fetch, seeded_sess
 
     response = api.get(PATH)
 
-    assert response.json()["pending"] is True
+    body = response.json()
+    assert (body["pending"], body["new"]) == (True, True)
     assert response.headers["cache-control"] == "s-maxage=30"
 
 
@@ -330,15 +333,15 @@ def test_fpl_down_keeps_the_stale_cache_for_a_new_league(api, fetch, seeded_sess
     "league",
     [{"refreshed": False}, {"teams": [(TEAM_A, "Amos's Team", None)]}],
 )
-@PENDING_CACHES
+@PENDING_AGES
 def test_pending_before_the_pass_reaches_the_league(
-    api, seeded_session, league, created_ago, cache
+    api, seeded_session, league, created_ago, new
 ):
     track(seeded_session, created_ago=created_ago, **league)
     response = api.get(PATH)
     body = response.json()
-    assert (body["pending"], body["teams"]) == (True, [])
-    assert response.headers["cache-control"] == cache
+    assert (body["pending"], body["new"], body["teams"]) == (True, new, [])
+    assert response.headers["cache-control"] == pending_cache(new)
 
 
 @pytest.mark.usefixtures("fetch")

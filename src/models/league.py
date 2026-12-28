@@ -75,9 +75,14 @@ class LeagueActivityResponse(BaseModel):
     pending is true while the gameweek pass hasn't reached every team for this
     gameweek, e.g. for a league requested for the first time; teams it has reached
     are listed already.
+
+    new is true while a pending league was first tracked in the last few minutes, so
+    the new-league pass is storing it now. Otherwise a pending league waits for the
+    hourly pass.
     """
 
     league_id: int
     event: int
     pending: bool
+    new: bool = False
     teams: List[TeamActivity] = []
